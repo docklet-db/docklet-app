@@ -606,8 +606,8 @@ mod tests {
 
     #[test]
     fn validates_cloudflared_hostnames_and_preserves_legacy_ssh_json() {
-        assert_eq!(validate_cf_hostname("redis.sliverkeigo.fun").unwrap(), "redis.sliverkeigo.fun");
-        assert_eq!(validate_cf_hostname("  pg.sliverkeigo.fun ").unwrap(), "pg.sliverkeigo.fun");
+        assert_eq!(validate_cf_hostname("redis.example.com").unwrap(), "redis.example.com");
+        assert_eq!(validate_cf_hostname("  pg.example.com ").unwrap(), "pg.example.com");
         for bad in ["", "   ", "-hostname", "https://pg.example.com", "a b", "pg.example.com:5432", "u@h", "pg/path", "bad\nline"] {
             assert!(validate_cf_hostname(bad).is_err(), "accepted bad cf hostname: {bad:?}");
         }
@@ -619,10 +619,10 @@ mod tests {
         assert!(!legacy.is_cloudflared());
 
         let cf: SshTunnelConfig = serde_json::from_str(
-            r#"{"enabled":true,"kind":"cloudflared","cfHostname":"redis.sliverkeigo.fun","cfServiceTokenId":"tok-1"}"#,
+            r#"{"enabled":true,"kind":"cloudflared","cfHostname":"redis.example.com","cfServiceTokenId":"tok-1"}"#,
         ).unwrap();
         assert!(cf.is_cloudflared());
-        assert_eq!(cf.cf_hostname.as_deref(), Some("redis.sliverkeigo.fun"));
+        assert_eq!(cf.cf_hostname.as_deref(), Some("redis.example.com"));
         assert_eq!(cf.cf_service_token_id.as_deref(), Some("tok-1"));
     }
 
@@ -647,7 +647,7 @@ mod tests {
         let cfg = SshTunnelConfig {
             enabled: true,
             kind: Some("cloudflared".into()),
-            cf_hostname: Some("redis.sliverkeigo.fun".into()),
+            cf_hostname: Some("redis.example.com".into()),
             cf_service_token_id: Some("id-abc".into()),
             cf_bin_path: Some(script.to_string_lossy().into_owned()),
             ..Default::default()
@@ -655,7 +655,7 @@ mod tests {
         let active = open(&cfg, "localhost", 6379, Some(&Secret::new("sec-xyz"))).unwrap();
         assert!(active.local_port > 0);
         let recorded = fs::read_to_string(&args_out).unwrap();
-        assert!(recorded.contains("access tcp --hostname redis.sliverkeigo.fun --url 127.0.0.1:"));
+        assert!(recorded.contains("access tcp --hostname redis.example.com --url 127.0.0.1:"));
         assert!(recorded.contains("|id-abc|sec-xyz"));
         drop(active);
         let _ = fs::remove_dir_all(&dir);

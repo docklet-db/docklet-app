@@ -561,16 +561,16 @@ test("Redis polish & Cloudflare Access tunnel: command paste, collection full-va
   // 1. Configure Cloudflare Access TCP tunnel by pasting the full `cloudflared access tcp` command.
   await app.press("新建连接");
   await app.press("网络隧道类型：Cloudflare Access");
-  await app.type("Cloudflare Access 域名", "cloudflared access tcp --hostname redis.sliverkeigo.fun --url localhost:6379");
+  await app.type("Cloudflare Access 域名", "cloudflared access tcp --hostname redis.example.com --url localhost:6379");
   await app.press("保存");
-  expect(app.texts()).toContain("Redis redis.sliverkeigo.fun");
+  expect(app.texts()).toContain("Redis redis.example.com");
   const cfConn = savedConns[0] as { tunnel?: { enabled: boolean; kind?: string; cfHostname?: string } };
   expect(cfConn.tunnel?.enabled).toBe(true);
   expect(cfConn.tunnel?.kind).toBe("cloudflared");
-  expect(cfConn.tunnel?.cfHostname).toBe("redis.sliverkeigo.fun");
+  expect(cfConn.tunnel?.cfHostname).toBe("redis.example.com");
 
   // 2. Connect & open db0.
-  await app.press("Redis redis.sliverkeigo.fun");
+  await app.press("Redis redis.example.com");
   await app.press("db0 (4 键)");
 
   // 3. Open Server Status & Slowlog modal: verify INFO cards and SLOWLOG tab.

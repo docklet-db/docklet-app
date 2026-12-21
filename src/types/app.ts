@@ -23,7 +23,7 @@ export interface SshTunnelConfig {
   user: string;
   auth: "key" | "password";
   keyPath?: string;
-  /** Cloudflare Access TCP hostname (e.g. `redis.sliverkeigo.fun`). */
+  /** Cloudflare Access TCP hostname (e.g. `db.example.com`). */
   cfHostname?: string;
   /** Optional Cloudflare Access Service Token Client ID (`CF-Access-Client-Id`). */
   cfServiceTokenId?: string;

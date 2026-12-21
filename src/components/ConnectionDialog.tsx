@@ -705,13 +705,13 @@ export function ConnectionDialog(props: { editing: SavedConnection | null; onClo
                   <Row
                     label="CF 域名"
                     error={shown("cfHostname")}
-                    hint="填写 Cloudflare Access 域名（如 redis.sliverkeigo.fun），也可直接粘贴整条 cloudflared access tcp 命令自动提取"
+                    hint="填写 Cloudflare Access 域名（如 db.example.com），也可直接粘贴整条 cloudflared access tcp 命令自动提取"
                   >
                     <TextField
                       label="Cloudflare Access 域名"
                       mono
                       value={cfHostname()}
-                      placeholder="redis.sliverkeigo.fun"
+                      placeholder="db.example.com"
                       invalid={!!shown("cfHostname")}
                       onChange={(v) => cfHostname.set(extractCloudflaredHostname(v))}
                     />

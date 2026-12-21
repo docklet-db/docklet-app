@@ -46,7 +46,7 @@ pub struct SshTunnelConfig {
     pub auth: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_path: Option<String>,
-    /// Cloudflare Access TCP hostname (e.g. `redis.sliverkeigo.fun`).
+    /// Cloudflare Access TCP hostname (e.g. `db.example.com`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cf_hostname: Option<String>,
     /// Optional Cloudflare Access Service Token ID (`CF-Access-Client-Id`).

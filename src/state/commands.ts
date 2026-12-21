@@ -15,6 +15,7 @@ import {
   isReadOnlyConnection,
   newQueryTab,
   openTableStructure,
+  saveConnection,
   selectedNodeId,
   passwordPrompt,
   statementsToRun,
@@ -174,6 +175,49 @@ export async function refresh(connectionId: string, schema?: string) {
   if (!connection) return;
   if (schema) await loadSchemaObjects(connectionId, schema, true);
   else await loadSchemas(connection, true);
+}
+
+/**
+ * Switches a PostgreSQL connection to `targetDatabase`: confirms any uncommitted
+ * transactions or unsaved table edits first, updates & persists the saved config,
+ * resets cached schema visibility for the new database, and reconnects immediately.
+ */
+export async function switchPostgresDatabase(connectionId: string, targetDatabase: string): Promise<boolean> {
+  const target = targetDatabase.trim();
+  const connection = connections().find((c) => c.id === connectionId);
+  if (!connection || connection.config.kind !== "postgres" || !target) return false;
+  if (connection.config.database.trim() === target) return true;
+
+  const dirtyTables = tabs().filter((t) => t.kind === "table" && t.connectionId === connectionId && unsavedCount(t) > 0);
+  if (dirtyTables.length > 0) {
+    const summary = dirtyTables.map((t) => `「${t.title}」（${unsavedCount(t)} 处）`).join("、");
+    const { action } = await AlertDialog.show({
+      title: `有 ${dirtyTables.length} 张表尚未写入数据库`,
+      description: `${summary}\n\n切换数据库会重新连接会话；建议先处理这些修改，或继续切换并保留标签页。`,
+      actions: [
+        { id: "cancel", label: "取消", role: "cancel" },
+        { id: "switch", label: `继续切换到「${target}」`, role: "destructive" },
+      ],
+      closeOnEscape: true,
+    });
+    if (action !== "switch") return false;
+  }
+
+  if (!(await endTransactionAsking([connectionId], "切换数据库"))) return false;
+
+  await saveConnection(
+    {
+      ...connection,
+      config: { ...connection.config, database: target },
+      schemas: undefined,
+    },
+    { resetSchemas: true },
+  );
+  const ok = await connect(connectionId);
+  if (ok) {
+    status.set(`已切换到数据库「${target}」`);
+  }
+  return ok;
 }
 
 /**

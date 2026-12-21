@@ -37,10 +37,12 @@ export function StatusBar(props: { health: string | null }) {
     return { dot: "neutral" as const, text: " · 未连接（点击连接）", connectable: true };
   };
 
-  const connectionLabel = () =>
-    activeConnection()
-      ? `${activeConnection()!.name} · ${KIND_LABELS[activeConnection()!.config.kind]}${state().text}`
-      : "未选择连接";
+  const connectionLabel = () => {
+    const conn = activeConnection();
+    if (!conn) return "未选择连接";
+    const dbPart = conn.config.kind === "postgres" && conn.config.database.trim() ? ` · ${conn.config.database.trim()}` : "";
+    return `${conn.name}${dbPart} · ${KIND_LABELS[conn.config.kind]}${state().text}`;
+  };
 
   const tone = () => messageTone(status());
   const messageClass = () =>

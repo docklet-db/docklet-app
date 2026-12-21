@@ -17,6 +17,7 @@ import {
   hasActiveQuerySql,
   isReadOnlyConnection,
   openRedisDb,
+  pgDbPicker,
   queryStatements,
   queryTab,
   schemaPicker,
@@ -36,6 +37,11 @@ export function QueryBar() {
   const connection = () => connectionOf(connectionId());
   const isRedis = () => connection()?.config.kind === "redis";
   const isMongo = () => connection()?.config.kind === "mongodb";
+  const isPostgres = () => connection()?.config.kind === "postgres";
+  const currentPgDb = () => {
+    const cfg = connection()?.config;
+    return cfg?.kind === "postgres" ? (cfg.database.trim() || "postgres") : "";
+  };
   const isNoSql = () => isRedis() || isMongo();
   const currentRedisDb = () => {
     const t = tab();
@@ -213,6 +219,18 @@ export function QueryBar() {
             variant="ghost"
             size="sm"
             onPress={() => void connect(connectionId()!)}
+          />
+        ) : null}
+        {isPostgres() && connectionId() ? (
+          <Button
+            label={`库 ${currentPgDb()}`}
+            accessibilityLabel="切换 PostgreSQL 数据库"
+            icon="database"
+            variant="ghost"
+            size="sm"
+            class="max-w-36"
+            hint="当前连接的 PostgreSQL 数据库，点击一键切换（将重新连接会话）"
+            onPress={() => pgDbPicker.set(connectionId()!)}
           />
         ) : null}
         {isRedis() ? (

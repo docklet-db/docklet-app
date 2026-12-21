@@ -29,13 +29,14 @@ import { native } from "../state/native";
 import { extensionDialog, loadInstalledExtensions } from "../state/extensions";
 import { loadAppearance } from "../state/appearance";
 import { loadTableColumnLayouts } from "../state/columnLayout";
-import { activeTab, activeTabId, connectionDialog, createTableDialog, driverRevision, globalSearchDialog, hasOpenModal, historyOpen, exportDialog, importDialog, loadSavedConnections, passwordPrompt, quickOpen, resultCollapsed, schemaPicker, settingsOpen, sidebarCollapsed, snippetsOpen, sqlParamsPrompt, tabs } from "../state/store";
+import { activeTab, activeTabId, connectionDialog, createTableDialog, driverRevision, globalSearchDialog, hasOpenModal, historyOpen, exportDialog, importDialog, loadSavedConnections, passwordPrompt, pgDbPicker, quickOpen, resultCollapsed, schemaPicker, settingsOpen, sidebarCollapsed, snippetsOpen, sqlParamsPrompt, tabs } from "../state/store";
 import { Icon, type IconName } from "../ui/Icon";
 import { Toast } from "../ui/Toast";
 import { checkRemoteUpdatesSilent, loadLocalUpdateState, SettingsDialog } from "../components/SettingsDialog";
 import { QuickOpen } from "../components/QuickOpen";
 import { PasswordDialog } from "../components/PasswordDialog";
 import { SchemaPickerDialog } from "../components/SchemaPickerDialog";
+import { PostgresDbPickerDialog } from "../components/PostgresDbPickerDialog";
 
 // Open table tab ids: equality checks the id list so switching between already
 // open tabs never unmounts or rebuilds any table tab's DataTable.
@@ -261,6 +262,7 @@ export function MainScreen() {
       {importDialog() ? <ImportDialog /> : null}
       {settingsOpen() ? <SettingsDialog /> : null}
       {schemaPicker() ? <SchemaPickerDialog connectionId={schemaPicker()!} /> : null}
+      {pgDbPicker() ? <PostgresDbPickerDialog connectionId={pgDbPicker()!} /> : null}
       {passwordPrompt() ? (
         <PasswordDialog connection={passwordPrompt()!.connection} message={passwordPrompt()!.message} done={passwordPrompt()!.done} />
       ) : null}

@@ -55,6 +55,11 @@ export const tableColumnCache = signal<Record<string, Loaded<ColumnInfo[]>>>({})
 export const redisKeyspaces = signal<Record<string, Loaded<RedisDbStat[]>>>({});
 /** Bumped when a Redis connection is manually refreshed so open RedisBrowser tabs re-scan. */
 export const redisRefreshRevision = signal(0);
+/** Accessible PostgreSQL databases on the server, by connection id. */
+export const pgDatabases = signal<Record<string, Loaded<string[]>>>({});
+
+export const PG_LIST_DATABASES_SQL =
+  "SELECT datname FROM pg_database WHERE datistemplate = false AND datallowconn = true AND has_database_privilege(datname, 'CONNECT') ORDER BY datname";
 
 
 export function errorText(error: unknown): string {
@@ -188,8 +193,34 @@ export async function closeSession(connectionId: string) {
   drop(tableDdlCache, connectionId);
   drop(schemaRoutineCache, connectionId);
   drop(redisKeyspaces, connectionId);
+  drop(pgDatabases, connectionId);
   clearTablePageCache(connectionId);
   if (nativeId) await native.disconnect(nativeId).catch(() => null);
+}
+
+/** Reads the list of connectable databases on a PostgreSQL server. */
+export async function loadPostgresDatabases(connectionId: string, force = false): Promise<string[]> {
+  const nativeId = openNativeId(connectionId);
+  if (!nativeId) return [];
+  const current = pgDatabases()[connectionId];
+  if (!force && current?.state === "ready") return current.value;
+  put(pgDatabases, connectionId, { state: "loading" });
+  try {
+    const result = await execute(connectionId, PG_LIST_DATABASES_SQL, { maxRows: 500 });
+    if (openNativeId(connectionId) !== nativeId) return [];
+    const names = result.rows
+      .map((row) => {
+        const cell = row[0];
+        return cell && cell.type === "text" ? cell.value : "";
+      })
+      .filter(Boolean);
+    put(pgDatabases, connectionId, { state: "ready", value: names });
+    return names;
+  } catch (error) {
+    if (openNativeId(connectionId) !== nativeId) return [];
+    put(pgDatabases, connectionId, { state: "error", message: errorText(error) });
+    return [];
+  }
 }
 
 export async function loadRedisKeyspace(connectionId: string, force = false): Promise<RedisDbStat[]> {

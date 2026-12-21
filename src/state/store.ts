@@ -294,7 +294,8 @@ export function routineOfNode(nodeId: string): ProgrammableRef | null {
 /** The schema of a schema node (`conn:x/HR`), else null. */
 export function schemaOfNode(nodeId: string): string | null {
   const match = /^conn:[^/]+\/([^/.]+)$/.exec(nodeId);
-  return match ? match[1] : null;
+  if (!match || match[1].startsWith("__")) return null;
+  return match[1];
 }
 
 /** The schema of a folder of tables (`conn:x/HR.tables`), else null. */
@@ -312,6 +313,8 @@ export function redisDbOfNode(nodeId: string): number | null {
 /** A row that says what a folder is waiting for (or, `__schemas`, that schemas are hidden). */
 export const isHintNode = (nodeId: string) => nodeId.endsWith("/__hint") || nodeId.endsWith("/__schemas");
 export const isHiddenSchemasNode = (nodeId: string) => nodeId.endsWith("/__schemas");
+/** Action row under an open PostgreSQL connection that shows the current database and opens the switcher. */
+export const isPgDbSwitchNode = (nodeId: string) => nodeId.endsWith("/__pgdb");
 
 /** The schemas a connection's tree shows: those chosen, else the user's own (else all, when it has none). */
 export function visibleSchemas(connection: SavedConnection, all: string[]): string[] {
@@ -337,6 +340,8 @@ export async function setVisibleSchemas(connectionId: string, schemas: string[])
 
 /** The connection whose shown schemas are being chosen. */
 export const schemaPicker = signal<string | null>(null);
+/** The PostgreSQL connection whose active database is being switched. */
+export const pgDbPicker = signal<string | null>(null);
 
 /** A connection's loaded schemas and objects. */
 function liveChildren(connection: SavedConnection, query: string): ObjectNode[] {
@@ -375,11 +380,15 @@ function liveChildren(connection: SavedConnection, query: string): ObjectNode[] 
   // The user's own schema first: it is where their tables are.
   const schemas = [...shown].sort((a, b) => (a === own ? -1 : b === own ? 1 : a.localeCompare(b)));
   const isMongo = connection.config.kind === "mongodb";
+  const pgDbRow: ObjectNode[] =
+    connection.config.kind === "postgres"
+      ? [{ id: `${base}/__pgdb`, label: `当前库：${connection.config.database.trim() || "postgres"}` }]
+      : [];
   const hidden = list.value.length - shown.length;
   const more: ObjectNode[] = hidden
     ? [{ id: `${base}/__schemas`, label: isMongo ? `另有 ${hidden} 个库未显示 · 点击选择` : `另有 ${hidden} 个模式未显示 · 点击选择` }]
     : [];
-  return [...schemas.map((schema) => {
+  return [...pgDbRow, ...schemas.map((schema) => {
     const id = `${base}/${schema}`;
     const objects = schemaObjects()[`${connection.id}/${schema}`];
     if (!objects || objects.state !== "ready") {
@@ -548,10 +557,13 @@ export async function loadSavedConnections() {
 }
 
 /** Saves a connection (a new one gets an id that stays unique across launches); returns its id. */
-export async function saveConnection(connection: Omit<SavedConnection, "id"> & { id?: string }): Promise<string> {
+export async function saveConnection(
+  connection: Omit<SavedConnection, "id"> & { id?: string },
+  opts?: { resetSchemas?: boolean },
+): Promise<string> {
   const id = connection.id ?? `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const existing = connections().find((c) => c.id === id);
-  const schemas = connection.schemas ?? existing?.schemas;
+  const schemas = opts?.resetSchemas ? connection.schemas : (connection.schemas ?? existing?.schemas);
   const trimmedGroup = connection.group?.trim();
   const entry: SavedConnection = {
     id,
@@ -1094,6 +1106,7 @@ export const hasOpenModal = computed(
       importDialog() ||
       settingsOpen() ||
       schemaPicker() ||
+      pgDbPicker() ||
       passwordPrompt() ||
       sqlParamsPrompt()
     ),

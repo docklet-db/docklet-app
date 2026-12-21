@@ -23,7 +23,9 @@ import {
   groupFilter,
   isHiddenSchemasNode,
   isHintNode,
+  isPgDbSwitchNode,
   isPinnedTable,
+  pgDbPicker,
   schemaPicker,
   newQueryTab,
   objectOfNode,
@@ -126,6 +128,7 @@ function RowMenu(props: { entry: TreeEntry }) {
     const kind = connectionKindOf(connectionId);
     const isRedis = kind === "redis";
     const isMongo = kind === "mongodb";
+    const isPostgres = kind === "postgres";
     const defaultDb = (() => {
       const cfg = connections().find((c) => c.id === connectionId)?.config;
       return cfg?.kind === "redis" ? (cfg.database ?? 0) : 0;
@@ -135,6 +138,9 @@ function RowMenu(props: { entry: TreeEntry }) {
       <>
         {open() ? (
           <>
+            {isPostgres ? (
+              <Item label="切换数据库…" onSelect={() => pgDbPicker.set(connectionId)} />
+            ) : null}
             {isRedis ? (
               <Item label={`打开键浏览器 (db${defaultDb})`} onSelect={() => openRedisDb(connectionId, defaultDb)} />
             ) : !isMongo ? (
@@ -162,6 +168,18 @@ function RowMenu(props: { entry: TreeEntry }) {
         <Item label="编辑连接…" onSelect={() => openEditConnection(connectionId)} />
         <Item label="复制连接" onSelect={() => void duplicateConnection(connectionId)} />
         <Item label="删除连接…" destructive onSelect={() => confirmDeleteConnection(connectionId)} />
+      </>
+    );
+  }
+  if (isPgDbSwitchNode(entry.id) && connectionId) {
+    const cfg = connections().find((c) => c.id === connectionId)?.config;
+    const db = cfg?.kind === "postgres" ? (cfg.database.trim() || "postgres") : "";
+    return (
+      <>
+        <Item label="切换数据库…" onSelect={() => pgDbPicker.set(connectionId)} />
+        <Item label="刷新" onSelect={() => void refresh(connectionId)} />
+        <Separator />
+        {db ? <Item label="复制数据库名" onSelect={() => copyText(db, "数据库名")} /> : null}
       </>
     );
   }
@@ -372,6 +390,10 @@ export function Sidebar() {
       schemaPicker.set(connectionId);
       return;
     }
+    if (connectionId && isPgDbSwitchNode(id)) {
+      pgDbPicker.set(connectionId);
+      return;
+    }
     if (connectionId && isHintNode(id)) {
       const st = sessions()[connectionId]?.state;
       if (st !== "open" && st !== "connecting") void connectFrom(connectionNodeId(connectionId), connectionId);
@@ -429,7 +451,13 @@ export function Sidebar() {
                 <Icon name={expandedSet().has(entry.id) ? "chevron-down" : "chevron-right"} size={11} />
               ) : null}
             </View>
-            {isHintNode(entry.id) ? (
+            {isPgDbSwitchNode(entry.id) ? (
+              <>
+                <Icon name="database" size={13} tone="signal" />
+                <Text class="flex-1 min-w-0 text-ui-sm font-mono text-foreground line-clamp-1">{entry.label}</Text>
+                <Text class="shrink-0 text-ui-xs text-signal">切换</Text>
+              </>
+            ) : isHintNode(entry.id) ? (
               <Text
                 class={
                   entry.label.startsWith("连接失败")
@@ -464,6 +492,9 @@ export function Sidebar() {
                 ) : null}
                 {connection.readOnly || (connection.config.kind === "sqlite" && connection.config.readOnly) ? (
                   <Badge tone="warning" label="只读" />
+                ) : null}
+                {connection.config.kind === "postgres" && connection.config.database.trim() ? (
+                  <Badge tone="neutral" class="max-w-20" label={connection.config.database.trim()} />
                 ) : null}
                 <Dot
                   tone={
@@ -633,6 +664,10 @@ export function Sidebar() {
             // The 另有 N 个模式未显示 row is an action, not a place.
             if (isHiddenSchemasNode(selected)) {
               schemaPicker.set(connectionOfNode(selected));
+              return;
+            }
+            if (isPgDbSwitchNode(selected)) {
+              pgDbPicker.set(connectionOfNode(selected));
               return;
             }
             selectNode(selected);

@@ -25,11 +25,19 @@ const STYLE: Record<ToastTone, { frame: string; icon: IconName; iconTone: IconTo
   neutral: { frame: "border-border bg-popover", icon: "check", iconTone: "muted-foreground" },
 };
 
+export const toastPulse = signal(0);
+
 export function Toast() {
   const visible = signal<{ text: string; tone: ToastTone } | null>(null);
+  let mounted = false;
 
   effect(() => {
+    toastPulse();
     const text = status();
+    if (!mounted) {
+      mounted = true;
+      if (text === "未连接") return;
+    }
     const tone = classify(text);
     if (!tone) {
       visible.set(null);

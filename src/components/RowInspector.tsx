@@ -2,7 +2,8 @@
 // plus the compact SelectionStatsBar shown in grid footers for multi-cell selections.
 import { computed, effect, signal, Scroll, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
-import { inspectJson } from "./ValueViewer";
+import { detectBinaryFormat, formatByteLength, inspectJson } from "./ValueViewer";
+import { bytesToHex } from "../sql/literals";
 import { copyText } from "../state/commands";
 import { formatRows } from "../state/copyFormats";
 import { cellText } from "../state/gridText";
@@ -404,6 +405,19 @@ function InspectorFieldCard(props: {
   tableDetails?: () => TableDetails | null;
   onJumpForeignKey?: (link: ForeignKeyLink) => void;
 }) {
+  const isRawBytes = computed(() => props.staged() === undefined && props.value().type === "bytes");
+  const rawByteArray = computed<number[]>(() => {
+    const v = props.value();
+    return v.type === "bytes" ? v.value : [];
+  });
+  const binaryFmt = computed(() => (isRawBytes() ? detectBinaryFormat(rawByteArray()) : null));
+  const binaryHexPreview = computed(() => {
+    if (!isRawBytes()) return "";
+    const arr = rawByteArray();
+    if (!arr.length) return "（0 字节空二进制数据）";
+    const head = bytesToHex(arr.slice(0, 24));
+    return `0x${head}${arr.length > 24 ? "…" : ""}`;
+  });
   const effectiveTyped = computed<Typed>(() => {
     const s = props.staged();
     return s !== undefined ? s : valueText(props.value());
@@ -489,6 +503,9 @@ function InspectorFieldCard(props: {
         {props.info()?.primaryKey ? <Badge tone="signal" label="主键" /> : null}
         {isFk() ? <Badge tone="neutral" label="外键" /> : null}
         {isModified() ? <Badge tone="warning" label="待写入" /> : null}
+        {isRawBytes() && binaryFmt() ? (
+          <Badge tone="neutral" label={`${binaryFmt()!.label} · ${formatByteLength(rawByteArray().length)}`} />
+        ) : null}
         {jsonInfo().valid ? <Badge tone="signal" label="JSON" /> : null}
         <Text class="max-w-28 shrink text-ui-xs font-mono text-muted-foreground line-clamp-1">{col()!.dataType}</Text>
       </View>
@@ -529,7 +546,9 @@ function InspectorFieldCard(props: {
         </View>
       ) : (
         <View class="rounded bg-muted/50 border border-border/60 px-2 py-1.5">
-          {effectiveTyped() === null ? (
+          {isRawBytes() ? (
+            <Text class="text-ui-xs font-mono text-foreground line-clamp-2">{binaryHexPreview()}</Text>
+          ) : effectiveTyped() === null ? (
             <Text class="text-ui-xs font-mono italic text-muted-foreground">NULL</Text>
           ) : (
             <Text class="text-ui-xs font-mono text-foreground line-clamp-5">
@@ -569,7 +588,16 @@ function InspectorFieldCard(props: {
       ) : null}
 
       <View class="flex-row flex-wrap items-center gap-1 pt-0.5">
-        {effectiveTyped() !== null ? (
+        {isRawBytes() ? (
+          <Button
+            label="复制 Hex"
+            accessibilityLabel={`复制 ${col()!.name} 的十六进制值`}
+            variant="ghost"
+            size="sm"
+            disabled={rawByteArray().length === 0}
+            onPress={() => void copyText(bytesToHex(rawByteArray()), `${col()!.name} Hex`)}
+          />
+        ) : effectiveTyped() !== null ? (
           <Button
             label="复制"
             accessibilityLabel={`复制 ${col()!.name} 的值`}
@@ -580,14 +608,14 @@ function InspectorFieldCard(props: {
         ) : null}
         {props.onOpenViewer ? (
           <Button
-            label={props.canEdit() ? "展开编辑…" : "查看完整值…"}
-            accessibilityLabel={`${props.canEdit() ? "展开编辑" : "查看完整值"} ${col()!.name}`}
+            label={isRawBytes() ? "查看二进制…" : props.canEdit() ? "展开编辑…" : "查看完整值…"}
+            accessibilityLabel={`${isRawBytes() ? "查看二进制" : props.canEdit() ? "展开编辑" : "查看完整值"} ${col()!.name}`}
             variant="ghost"
             size="sm"
             onPress={props.onOpenViewer}
           />
         ) : null}
-        {props.onFilterValue ? (
+        {props.onFilterValue && !isRawBytes() ? (
           <Button
             label={effectiveTyped() === null ? "筛选为空" : "筛选此值"}
             accessibilityLabel={`按 ${col()!.name} 筛选`}

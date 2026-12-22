@@ -311,3 +311,43 @@ test("MongoDB read-only connection hides write buttons", async () => {
   expect(app.texts()).not.toContain("保存修改");
   expect(app.texts()).not.toContain("删除文档");
 });
+
+test("MongoDB Table view, Projection filter, Clone as New Document, and unsaved document guard", async () => {
+  const { stubs, log } = mongoStubs({
+    initialConnections: [
+      {
+        id: "m-shop",
+        name: "Shop Mongo",
+        config: { kind: "mongodb", host: "127.0.0.1", port: 27017, database: "shop" },
+      },
+    ],
+  });
+  const app = await openApp("./App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    modules: { "docklet-native": stubs },
+  });
+
+  await app.press("Shop Mongo");
+  await app.press("orders");
+  await app.keyboard.press("mod+d");
+  expect(app.texts().some((t) => t.includes("ada@docklet.dev"))).toBe(true);
+
+  // 1. Switch from Card view to Table (`表格`) view: top-level fields render as tabular columns.
+  await app.press("表格");
+  expect(app.texts()).toContain("email");
+  expect(app.texts()).toContain("grace@docklet.dev");
+
+  // 2. Projection input forwards `projection` payload to `@FIND`.
+  await app.type("文档投影字段 JSON", '{"email":1}');
+  await app.press("查询");
+  expect(log.some((c) => c.startsWith("@FIND ") && c.includes('"projection":{"email":1}'))).toBe(true);
+
+  // 3. Switch back to Card view and clone selected document (strips `_id` into insert modal).
+  await app.press("卡片");
+  await app.press("复制为新文档");
+  expect(app.texts()).toContain("新增文档 · shop.orders");
+  await app.press("写入文档");
+  expect(log.some((c) => c.startsWith("@INSERT "))).toBe(true);
+});

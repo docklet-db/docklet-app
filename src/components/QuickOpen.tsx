@@ -60,7 +60,8 @@ export function QuickOpen() {
       }
       const qt = queryTab();
       if (qt) {
-        for (const { extension, command } of extensionCommandsFor("query")) {
+        const qKind = connectionKindOf(qt.connectionId ?? ctxConnId);
+        for (const { extension, command } of extensionCommandsFor("query", qKind)) {
           out.push({
             id: `cmd:ext:query:${extension.id}:${command.id}`,
             label: `${command.label}（${qt.title}）`,
@@ -81,7 +82,8 @@ export function QuickOpen() {
         }
       }
       if (ctxConnId) {
-        for (const { extension, command } of extensionCommandsFor("connection")) {
+        const ctxKind = ctxConn?.config.kind ?? null;
+        for (const { extension, command } of extensionCommandsFor("connection", ctxKind)) {
           out.push({
             id: `cmd:ext:conn:${extension.id}:${command.id}`,
             label: `${command.label}（${ctxConn?.name ?? "当前连接"}）`,
@@ -91,7 +93,7 @@ export function QuickOpen() {
           });
         }
         if (ctxSchema) {
-          for (const { extension, command } of extensionCommandsFor("schema")) {
+          for (const { extension, command } of extensionCommandsFor("schema", ctxKind)) {
             out.push({
               id: `cmd:ext:schema:${extension.id}:${command.id}`,
               label: `${command.label}（${ctxSchema}）`,
@@ -102,7 +104,7 @@ export function QuickOpen() {
           }
         }
         if (ctxTable && !ctxTable.view) {
-          for (const { extension, command } of extensionCommandsFor("table")) {
+          for (const { extension, command } of extensionCommandsFor("table", ctxKind)) {
             out.push({
               id: `cmd:ext:table:${extension.id}:${command.id}`,
               label: `${command.label}（${ctxTable.name}）`,

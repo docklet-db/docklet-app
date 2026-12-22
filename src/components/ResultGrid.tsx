@@ -1057,7 +1057,7 @@ export function ResultHeader() {
             <Text class="text-ui-xs text-destructive">执行失败</Text>
           </View>
         ) : null}
-        {extensionCommandsFor("query").map(({ extension, command }) => (
+        {extensionCommandsFor("query", connectionKindOf(tab()?.connectionId ?? null)).map(({ extension, command }) => (
           <Button
             label={command.label.replace(/…$/, "")}
             accessibilityLabel={command.label}

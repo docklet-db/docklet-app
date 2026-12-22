@@ -195,3 +195,130 @@ test("PostgreSQL sidebar, QueryBar and StatusBar show current DB and switch in o
   expect(app.texts()).toContain("daily_metrics");
   expect(app.texts()).toContain("当前库：analytics");
 });
+
+test("SQL Server one-click database switching and dead-connection force disconnect recovery", async () => {
+  const MSSQL_DRIVER: DriverInfo = {
+    id: "mssql",
+    kind: "mssql",
+    name: "SQL Server",
+    description: "SQL Server 2016+",
+    version: "0.1.2",
+    apiVersion: "0.1.8",
+    executable: "docklet-driver-mssql",
+    settings: [],
+    dir: "/drivers/mssql",
+    enabled: true,
+    status: "ready",
+    values: {},
+  };
+
+  let saved: { id: string; name: string; config: { kind: "mssql"; host: string; port: number; database: string; user: string } }[] = [
+    { id: "ms-1", name: "BOUAT MSSQL", config: { kind: "mssql", host: "127.0.0.1", port: 1433, database: "master", user: "sa" } },
+  ];
+  let seq = 0;
+  let tunnelBroken = false;
+  const sessionDb = new Map<string, string>();
+  const connectedDbs: string[] = [];
+
+  const stubs = withPaging(
+    withDrivers(
+      {
+        "Vault.listConnections": () => JSON.stringify(saved),
+        "Vault.saveConnections": (json: string) => {
+          saved = JSON.parse(json);
+          return "null";
+        },
+        "Vault.hasPassword": () => "true",
+        "Vault.setPassword": () => "null",
+        "Vault.deletePassword": () => "null",
+        "Vault.addHistory": () => "null",
+        "Vault.listHistory": () => "[]",
+        "Vault.listSnippets": () => "[]",
+        "Vault.getPreference": () => "null",
+        "Vault.setPreference": () => "null",
+        "Database.connectSaved": (cfgJson: string) => {
+          const cfg = JSON.parse(cfgJson) as { database: string };
+          const id = `ms-session-${++seq}`;
+          sessionDb.set(id, cfg.database);
+          connectedDbs.push(cfg.database);
+          return JSON.stringify({ id, kind: "mssql", serverVersion: "SQL Server 2022" });
+        },
+        "Database.disconnect": (id: string) => {
+          sessionDb.delete(id);
+          return "null";
+        },
+        "Database.setAutoCommit": () => "null",
+        "Database.commit": () => "null",
+        "Database.rollback": () => {
+          if (tunnelBroken) throw new Error(JSON.stringify({ code: "query", message: "网络隧道已意外退出" }));
+          return "null";
+        },
+        "Database.listSchemas": () => JSON.stringify([{ name: "dbo" }]),
+        "Database.listTables": (id: string) => {
+          const db = sessionDb.get(id) ?? "master";
+          return JSON.stringify(db === "erp_prod" ? [{ schema: "dbo", name: "tb_invoices", kind: "table" }] : []);
+        },
+        "Database.listViews": () => "[]",
+        "Database.listObjects": () => "[]",
+        "Database.executeQuery": (_id: string, reqJson: string) => {
+          const req = JSON.parse(reqJson) as { queryId: string; sql: string };
+          if (req.sql.includes("FROM sys.databases")) {
+            return JSON.stringify({
+              queryId: req.queryId,
+              columns: [{ name: "name", dataType: "nvarchar" }],
+              rows: [[{ type: "text", value: "erp_prod" }], [{ type: "text", value: "master" }]],
+              rowsAffected: null,
+              truncated: false,
+              elapsedMs: 1,
+            });
+          }
+          return JSON.stringify({
+            queryId: req.queryId,
+            columns: [],
+            rows: [],
+            rowsAffected: 1,
+            truncated: false,
+            elapsedMs: 1,
+            inTransaction: true,
+          });
+        },
+        "Database.cancelQuery": () => "null",
+        "Extensions.list": () => "[]",
+        "Extensions.catalog": () => "[]",
+        "Updater.check": () => JSON.stringify({ current: "0.4.7", latest: "0.4.7", hasUpdate: false }),
+      },
+      [MSSQL_DRIVER],
+    ),
+  ) as Record<string, (...args: unknown[]) => unknown>;
+
+  const app = await openApp("./App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    modules: { "docklet-native": stubs },
+  });
+
+  // 1. Connect SQL Server and switch from `master` to `erp_prod`.
+  await app.press("BOUAT MSSQL");
+  expect(app.texts()).toContain("当前库：master");
+  expect(app.texts()).toContain("库 master");
+  await app.press("切换 SQL Server 数据库");
+  expect(app.texts()).toContain("切换 SQL Server 数据库");
+  await app.press("切换到数据库 erp_prod");
+  expect(connectedDbs).toEqual(["master", "erp_prod"]);
+  expect(saved[0].config.database).toBe("erp_prod");
+  expect(app.texts()).toContain("当前库：erp_prod");
+  expect(app.texts()).toContain("tb_invoices");
+
+  // 2. Open an uncommitted transaction, then simulate a broken tunnel on rollback during disconnect.
+  await app.type("SQL 编辑器", "UPDATE dbo.tb_invoices SET paid = 1 WHERE id = 10");
+  await app.press("运行");
+  expect(app.texts()).toContain("手动提交 · 未提交");
+
+  tunnelBroken = true;
+  app.onDialog((d) => (d.title?.includes("无法向服务器发送") ? "强制断开连接" : "回滚"));
+  await app.rightClick("text:BOUAT MSSQL >> nth=0");
+  await app.press("断开连接");
+  expect(app.texts()).toContain("已断开连接");
+  expect(sessionDb.size).toBe(0);
+});

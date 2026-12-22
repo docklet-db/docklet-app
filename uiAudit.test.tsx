@@ -269,6 +269,7 @@ test("connection groups, pinned favorite tables, and wide-table column pin/hide 
   await app.type("服务名", "ERPDB");
   await app.type("用户名", "erp_user");
   await app.type("连接名称", "ERP 主库");
+  await app.press("分组与安全");
   await app.type("连接分组", "资产系统");
   await app.press("保存");
   expect(app.texts()).toContain("资产系统");
@@ -734,8 +735,49 @@ test("TableDataView PasteRowsModal parses Excel TSV with auto-detected headers i
   await app.press("加入待写入列表 (2 行)");
   expect(app.texts()).toContain("新增 2 行");
   expect(app.texts()).toContain("第 1–22 行，共 22 行");
+  await app.press("修改明细");
+  expect(app.texts()).toContain("修改前后对照");
+  expect(app.texts()).toContain("新增行 #1");
+  await app.press("关闭");
   await app.press("查看将执行的 SQL");
   expect(app.texts().some((t) => t.includes("901") && t.includes("Ada") && t.includes("Lovelace"))).toBe(true);
   expect(app.texts().some((t) => t.includes("902") && t.includes("Grace") && t.includes("Hopper"))).toBe(true);
+  await app.press("关闭");
+});
+
+test("Binary bytes cells render format & hex summary in RowInspector and open BinaryValueViewer instead of NULL", async () => {
+  const base = sampleDatabase() as Stubs;
+  const stubs: Stubs = {
+    ...base,
+    "Database.executeQuery": (_conn: string, json: string) => {
+      const req = JSON.parse(json) as { queryId: string; sql: string };
+      return JSON.stringify({
+        queryId: req.queryId,
+        columns: [
+          { name: "ID", dataType: "NUMBER" },
+          { name: "AVATAR", dataType: "BLOB" },
+        ],
+        rows: [
+          [
+            { type: "int", value: 1 },
+            { type: "bytes", value: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
+          ],
+        ],
+        rowsAffected: null,
+        truncated: false,
+        elapsedMs: 1,
+      });
+    },
+  };
+  const app = await open(stubs);
+  await app.press("HR");
+  await app.type("SQL 编辑器", "SELECT id, avatar FROM user_avatars");
+  await app.press("运行");
+  await app.keyboard.press("mod+i");
+  expect(app.texts()).toContain("PNG 图片 · 8 B");
+  await app.press("查看二进制 AVATAR");
+  expect(app.texts()).toContain("PNG 图片");
+  expect(app.texts()).toContain("十六进制");
+  expect(app.texts()).toContain("保存为文件…");
   await app.press("关闭");
 });

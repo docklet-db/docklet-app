@@ -3,6 +3,7 @@
 import { Clipboard } from "nsh";
 import { AlertDialog } from "nsh/base";
 import {
+  activeDatabaseOf,
   activeTab,
   activeTabId,
   closeTab,
@@ -21,6 +22,7 @@ import {
   statementsToRun,
   resultPane,
   resultCollapsed,
+  supportsDbSwitch,
   tableDataRevision,
   tableColumns,
   setDataEdits,
@@ -34,7 +36,7 @@ import {
   updateTab,
 } from "./store";
 import { isRedisMutation, scopeRedisCommand, splitRedisCommands } from "../redis/commands";
-import { isMutatingMongoCommand } from "../mongo/commands";
+import { isMutatingMongoCommand, splitMongoCommands } from "../mongo/commands";
 import { changeSql, orderedChanges, structureSql } from "../sql/ddl";
 import { explainSteps } from "../sql/explain";
 import { detectSqlParams } from "../sql/params";
@@ -46,6 +48,7 @@ import { native, NativeError } from "./native";
 import { recordHistory } from "./history";
 import { saveFileAsking, saveFilesAsking } from "./sqlFiles";
 import { saveWorkspaceNow } from "./session";
+import { toastPulse } from "../ui/Toast";
 import type { QueryResult } from "../types/database";
 import type { ScriptStep } from "../types/app";
 
@@ -98,8 +101,20 @@ export async function endTransactionAsking(connectionIds: string[], what: string
     for (const c of pending) await endTransaction(c.id, action === "commit");
     return true;
   } catch (error) {
-    status.set(`${action === "commit" ? "提交" : "回滚"}失败：${errorText(error)}`);
-    return false;
+    const errMsg = errorText(error);
+    status.set(`${action === "commit" ? "提交" : "回滚"}失败：${errMsg}`);
+    // When a network socket or tunnel has died, commit/rollback can no longer
+    // reach the server. Offer a force escape hatch so the session isn't deadlocked.
+    const { action: recovery } = await AlertDialog.show({
+      title: `无法向服务器发送${action === "commit" ? "提交" : "回滚"}指令`,
+      description: `${errMsg}\n\n若网络连接或隧道已中断，服务器会在会话超时后自动回滚未提交事务。是否直接强制${what}？`,
+      actions: [
+        { id: "keep", label: "保留当前状态", role: "cancel" },
+        { id: "force", label: `强制${what}`, role: "destructive" },
+      ],
+      closeOnEscape: true,
+    });
+    return recovery === "force";
   }
 }
 
@@ -178,21 +193,24 @@ export async function refresh(connectionId: string, schema?: string) {
 }
 
 /**
- * Switches a PostgreSQL connection to `targetDatabase`: confirms any uncommitted
- * transactions or unsaved table edits first, updates & persists the saved config,
- * resets cached schema visibility for the new database, and reconnects immediately.
+ * Switches a PostgreSQL, SQL Server, or MySQL connection to `targetDatabase`:
+ * confirms any uncommitted transactions or unsaved table/document edits first,
+ * updates & persists the saved config, resets cached schema visibility for the
+ * new database, and reconnects immediately.
  */
-export async function switchPostgresDatabase(connectionId: string, targetDatabase: string): Promise<boolean> {
+export async function switchDatabase(connectionId: string, targetDatabase: string): Promise<boolean> {
   const target = targetDatabase.trim();
   const connection = connections().find((c) => c.id === connectionId);
-  if (!connection || connection.config.kind !== "postgres" || !target) return false;
-  if (connection.config.database.trim() === target) return true;
+  if (!connection || !supportsDbSwitch(connection.config.kind) || !target) return false;
+  if (activeDatabaseOf(connection.config) === target) return true;
 
-  const dirtyTables = tabs().filter((t) => t.kind === "table" && t.connectionId === connectionId && unsavedCount(t) > 0);
-  if (dirtyTables.length > 0) {
-    const summary = dirtyTables.map((t) => `「${t.title}」（${unsavedCount(t)} 处）`).join("、");
+  const dirtyTabs = tabs().filter(
+    (t) => (t.kind === "table" || t.kind === "mongo") && t.connectionId === connectionId && unsavedCount(t) > 0,
+  );
+  if (dirtyTabs.length > 0) {
+    const summary = dirtyTabs.map((t) => `「${t.title}」（${unsavedCount(t)} 处）`).join("、");
     const { action } = await AlertDialog.show({
-      title: `有 ${dirtyTables.length} 张表尚未写入数据库`,
+      title: `有 ${dirtyTabs.length} 个数据页尚未写入数据库`,
       description: `${summary}\n\n切换数据库会重新连接会话；建议先处理这些修改，或继续切换并保留标签页。`,
       actions: [
         { id: "cancel", label: "取消", role: "cancel" },
@@ -205,10 +223,15 @@ export async function switchPostgresDatabase(connectionId: string, targetDatabas
 
   if (!(await endTransactionAsking([connectionId], "切换数据库"))) return false;
 
+  const nextConfig =
+    connection.config.kind === "postgres" || connection.config.kind === "mssql" || connection.config.kind === "mysql"
+      ? { ...connection.config, database: target }
+      : connection.config;
+
   await saveConnection(
     {
       ...connection,
-      config: { ...connection.config, database: target },
+      config: nextConfig,
       schemas: undefined,
     },
     { resetSchemas: true },
@@ -219,6 +242,8 @@ export async function switchPostgresDatabase(connectionId: string, targetDatabas
   }
   return ok;
 }
+
+export const switchPostgresDatabase = switchDatabase;
 
 /**
  * Whether a change on `connectionId` can run without asking: in manual commit
@@ -431,13 +456,17 @@ export async function runActiveQuery() {
   await runStatements(tab.id, statementsToRun(tab));
 }
 
-/** ⌘⇧↵: every statement (or Redis command) in the editor, in order. */
+/** ⌘⇧↵: every statement (or Redis / MongoDB command) in the editor, in order. */
 export async function runActiveScript() {
   const tab = activeTab();
   if (!tab || tab.kind !== "query" || tab.running) return;
-  const list = connectionKindOf(tab.connectionId) === "redis"
-    ? splitRedisCommands(tab.sql).map((s) => s.text)
-    : splitStatements(tab.sql).map((s) => s.text);
+  const kind = connectionKindOf(tab.connectionId);
+  const list =
+    kind === "redis"
+      ? splitRedisCommands(tab.sql).map((s) => s.text)
+      : kind === "mongodb"
+        ? splitMongoCommands(tab.sql).map((s) => s.text)
+        : splitStatements(tab.sql).map((s) => s.text);
   await runStatements(tab.id, list);
 }
 
@@ -860,11 +889,11 @@ export function goToTab(position: number) {
  * uncommitted DB transactions, and writes the workspace snapshot *after* choices.
  */
 export async function confirmSafeQuit(actionLabel: string): Promise<boolean> {
-  const dirtyTables = tabs().filter((t) => t.kind === "table" && unsavedCount(t) > 0);
+  const dirtyTables = tabs().filter((t) => (t.kind === "table" || t.kind === "mongo") && unsavedCount(t) > 0);
   if (dirtyTables.length > 0) {
     const summary = dirtyTables.map((t) => `「${t.title}」（${unsavedCount(t)} 处）`).join("、");
     const { action } = await AlertDialog.show({
-      title: `有 ${dirtyTables.length} 张表尚未写入数据库`,
+      title: `有 ${dirtyTables.length} 个标签的修改尚未写入数据库`,
       description: `${summary}\n\n${actionLabel}后会丢失这些尚未写入数据库的表数据或结构修改。`,
       actions: [
         { id: "cancel", label: "取消", role: "cancel" },
@@ -899,4 +928,5 @@ export async function copyText(text: string, what: string) {
   await Clipboard.writeText(text);
   // Long or multi-line text is not repeated in the status bar.
   status.set(text.length <= 60 && !text.includes("\n") ? `已复制${what}：${text}` : `已复制${what}`);
+  toastPulse.set(toastPulse() + 1);
 }

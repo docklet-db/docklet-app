@@ -10,6 +10,7 @@ import { type DataEdits, editCount, noEdits } from "../sql/edits";
 import { computeLineStarts, tokenize } from "../sql/highlight";
 import { defaultTableQuery, type Filter, type TableQuery } from "../sql/select";
 import type { Catalog } from "../sql/complete";
+import { mongoCommandAt, splitMongoCommands } from "../mongo/commands";
 import { redisCommandAt, splitRedisCommands } from "../redis/commands";
 import { offsetOf, splitStatements, statementAt } from "../sql/statements";
 import { cachedColumns, cachedDetails, cancel, schemaRoutineCache, closeSession, defaultSchemaOf, driverRevision, ensureColumns, errorText, loadSchemaObjects, redisKeyspaces, schemaLists, schemaObjects, sessions } from "./live";
@@ -55,6 +56,8 @@ export interface QueryTab {
   redis?: { db: number };
   /** MongoDB collection browser tabs (`kind === "mongo"`): target database and collection name. */
   mongo?: { db: string; collection: string; view?: boolean };
+  /** MongoDB collection browser tabs: true when the active document JSON editor has unsaved changes. */
+  mongoDirty?: boolean;
   /** Redis command console query tabs: target logical database index (`0..15`). */
   redisDb?: number;
   /** Column changes staged in the structure tab, not yet applied to the database. */
@@ -194,6 +197,20 @@ export function isReadOnlyConnection(connectionId: string | null | undefined): b
   return !!(c?.readOnly || (c?.config.kind === "sqlite" && c.config.readOnly));
 }
 
+/** Whether `kind` supports one-click database switching on the same server endpoint. */
+export function supportsDbSwitch(kind: DatabaseKind | null | undefined): kind is "postgres" | "mssql" | "mysql" {
+  return kind === "postgres" || kind === "mssql" || kind === "mysql";
+}
+
+/** Active database name configured on a switchable connection (`postgres`, `mssql`, `mysql`). */
+export function activeDatabaseOf(config: SavedConnection["config"] | null | undefined): string {
+  if (!config) return "";
+  if (config.kind === "postgres") return config.database.trim() || "postgres";
+  if (config.kind === "mssql") return config.database.trim() || "master";
+  if (config.kind === "mysql") return (config.database ?? "").trim();
+  return "";
+}
+
 /** Whether `connectionId` is tagged as a production environment. */
 export function isProdConnection(connectionId: string | null | undefined): boolean {
   return connectionOf(connectionId)?.environment === "prod";
@@ -241,11 +258,15 @@ export const hasActiveQuerySql = computed(() => activeQuerySql().trim().length >
 /** Shared single-pass lexer tokens & line starts for the active SQL tab. */
 export const activeSqlTokens = computed(() => tokenize(activeQuerySql()));
 export const activeSqlLineStarts = computed(() => computeLineStarts(activeQuerySql()));
-/** Parsed statements (or Redis commands) of the active query tab. */
+/** Parsed statements (or Redis / MongoDB commands) of the active query tab. */
 export const queryStatements = computed(() => {
   const tab = queryTab();
-  if (tab && connectionKindOf(tab.connectionId) === "redis") {
+  const kind = tab ? connectionKindOf(tab.connectionId) : null;
+  if (kind === "redis") {
     return splitRedisCommands(activeQuerySql());
+  }
+  if (kind === "mongodb") {
+    return splitMongoCommands(activeQuerySql());
   }
   return splitStatements(activeQuerySql(), activeSqlTokens());
 });
@@ -380,10 +401,9 @@ function liveChildren(connection: SavedConnection, query: string): ObjectNode[] 
   // The user's own schema first: it is where their tables are.
   const schemas = [...shown].sort((a, b) => (a === own ? -1 : b === own ? 1 : a.localeCompare(b)));
   const isMongo = connection.config.kind === "mongodb";
-  const pgDbRow: ObjectNode[] =
-    connection.config.kind === "postgres"
-      ? [{ id: `${base}/__pgdb`, label: `当前库：${connection.config.database.trim() || "postgres"}` }]
-      : [];
+  const pgDbRow: ObjectNode[] = supportsDbSwitch(connection.config.kind)
+    ? [{ id: `${base}/__pgdb`, label: `当前库：${activeDatabaseOf(connection.config) || "未指定默认库"}` }]
+    : [];
   const hidden = list.value.length - shown.length;
   const more: ObjectNode[] = hidden
     ? [{ id: `${base}/__schemas`, label: isMongo ? `另有 ${hidden} 个库未显示 · 点击选择` : `另有 ${hidden} 个模式未显示 · 点击选择` }]
@@ -631,7 +651,17 @@ export async function deleteConnection(id: string) {
 export function updateTab(id: string, change: Partial<QueryTab>) {
   if ("sql" in change && change.sql !== undefined) sqlSignal(id, change.sql).set(change.sql);
   tabs.set(tabs().map((t) => (t.id === id ? { ...t, ...change } : t)));
-  if ("sql" in change || "title" in change || "connectionId" in change || "file" in change) scheduleWorkspaceSave();
+  if (
+    "sql" in change ||
+    "title" in change ||
+    "connectionId" in change ||
+    "file" in change ||
+    "pane" in change ||
+    "dataQuery" in change ||
+    "redisDb" in change
+  ) {
+    scheduleWorkspaceSave();
+  }
 }
 
 export function newQueryTab(sql = "", title?: string, connectionId?: string | null, redisDb?: number) {
@@ -677,6 +707,7 @@ export function openRedisDb(connectionId: string, db: number) {
     { id, kind: "redis", object: null, redis: { db }, ...tabFields(), title: `db${db}`, connectionId, sql: "" },
   ]);
   activeTabId.set(id);
+  scheduleWorkspaceSave();
 }
 
 /** Opens (or focuses) the dedicated MongoDB collection browser tab. */
@@ -707,6 +738,7 @@ export function openMongoCollection(connectionId: string, db: string, collection
     },
   ]);
   activeTabId.set(id);
+  scheduleWorkspaceSave();
 }
 
 /** Opens a tab that selects from the table or view of `nodeId`. */
@@ -748,6 +780,7 @@ export function openTableOf(connectionId: string | null, object: TableRef, pane:
   const id = `tab-${nextTab++}`;
   tabs.set([...tabs(), { id, kind: "table", object, ...tabFields(), pane, title: object.name, connectionId, sql: "" }]);
   activeTabId.set(id);
+  scheduleWorkspaceSave();
   if (connectionId) void ensureColumns(connectionId, object.schema, object.name);
 }
 
@@ -809,6 +842,7 @@ export function openRoutineOf(connectionId: string | null, routine: Programmable
   const id = `tab-${nextTab++}`;
   tabs.set([...tabs(), { id, kind: "object", object: null, routine, ...tabFields(), title: routine.name, connectionId, sql: "" }]);
   activeTabId.set(id);
+  scheduleWorkspaceSave();
 }
 
 let nextPinId = 1;
@@ -896,9 +930,9 @@ export function setDataEdits(tabId: string, dataEdits: DataEdits) {
   updateTab(tabId, { dataEdits });
 }
 
-/** Unsaved work a tab would lose on closing: staged columns, row edits, a changed file. */
+/** Unsaved work a tab would lose on closing: staged columns, row edits, a changed file, or an unsaved MongoDB document. */
 export function unsavedCount(tab: QueryTab): number {
-  return tab.changes.length + editCount(tab.dataEdits).total + (fileChanged(tab) ? 1 : 0);
+  return tab.changes.length + editCount(tab.dataEdits).total + (fileChanged(tab) ? 1 : 0) + (tab.mongoDirty ? 1 : 0);
 }
 
 /** A query tab whose SQL differs from its file's. */
@@ -1062,18 +1096,27 @@ export function catalogOf(connectionId: string | null): Catalog {
  * caret is in. More than one run as a script.
  */
 export function statementsToRun(tab: QueryTab): string[] {
-  const isRedis = connectionKindOf(tab.connectionId) === "redis";
+  const kind = connectionKindOf(tab.connectionId);
   const selection = editorSelection();
   if (selection) {
     const from = offsetOf(tab.sql, selection.start);
     const to = offsetOf(tab.sql, selection.end);
     const slice = tab.sql.slice(Math.min(from, to), Math.max(from, to));
-    const statements = isRedis ? splitRedisCommands(slice) : splitStatements(slice);
+    const statements =
+      kind === "redis"
+        ? splitRedisCommands(slice)
+        : kind === "mongodb"
+          ? splitMongoCommands(slice)
+          : splitStatements(slice);
     if (statements.length) return statements.map((s) => s.text);
   }
-  const at = isRedis
-    ? redisCommandAt(tab.sql, offsetOf(tab.sql, cursor()))
-    : statementAt(tab.sql, offsetOf(tab.sql, cursor()));
+  const caretOffset = offsetOf(tab.sql, cursor());
+  const at =
+    kind === "redis"
+      ? redisCommandAt(tab.sql, caretOffset)
+      : kind === "mongodb"
+        ? mongoCommandAt(tab.sql, caretOffset)
+        : statementAt(tab.sql, caretOffset);
   return at ? [at.text] : [];
 }
 

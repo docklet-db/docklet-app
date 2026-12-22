@@ -1,11 +1,13 @@
 import { computed, effect, keymap, signal, Text, untracked, View, type InputRef } from "nsh";
 import { Button as BaseButton, Editor, Input, type EditorDecoration, type EditorRef, type EditorSearch, type EditorSearchResult } from "nsh/base";
+import { activeMongoDbAt, mongoCompletions } from "../mongo/commands";
 import { REDIS_COMPLETIONS } from "../redis/commands";
-import { completions, joinConditionAt, qualifierAt, referencedTables, resolveDefinitionTarget, statementAround } from "../sql/complete";
+import { completions, joinConditionAt, qualifierAt, referencedTables, resolveDefinitionTarget, statementAround, twoPartQualifierAt } from "../sql/complete";
 import { appearance, editorLineHeightPx } from "../state/appearance";
 import { ensureColumns, ensureDetails, ensureRoutines, loadSchemaObjects } from "../state/live";
 import { parseSqlErrorLocation } from "../sql/errorLocation";
 import { highlight, type KnownNames } from "../sql/highlight";
+import { highlightJson } from "../sql/jsonHighlight";
 import { computeCommentEdits, formatSql, positionOf } from "../sql/statements";
 import { activeCatalog, activeQuerySql, activeSqlLineStarts, activeSqlTokens, activeStatementIndex, activeTab, catalogOf, connectionKindOf, cursor, editorSelection, hasOpenModal, openRoutineOf, openTableOf, queryStatements, queryTab, resultCollapsed, resultPane, setActiveSql, status, type ProgrammableKind } from "../state/store";
 import { Button, IconButton } from "../ui/Button";
@@ -80,7 +82,8 @@ export function toggleActiveSqlComment() {
     startLine = cursor().line;
     endLine = startLine;
   }
-  const edits = computeCommentEdits(sql, startLine, endLine);
+  const marker = connectionKindOf(queryTab()?.connectionId) === "mongodb" ? "//" : "--";
+  const edits = computeCommentEdits(sql, startLine, endLine, marker);
   if (edits.length === 0) return;
   editor.edit(
     edits.map((e) => ({
@@ -268,8 +271,13 @@ export function SqlEditor() {
     return { tables: catalogTableNames(), columns };
   });
 
-  // Reuses shared single-pass `activeSqlTokens` and `activeSqlLineStarts` — zero extra lexing!
-  const colours = computed(() => highlight(activeQuerySql(), names(), activeSqlTokens(), activeSqlLineStarts()));
+  // Reuses shared single-pass `activeSqlTokens` and `activeSqlLineStarts` for SQL,
+  // or `highlightJson` for MongoDB console commands and Extended JSON.
+  const colours = computed(() =>
+    connectionKindOf(queryTab()?.connectionId) === "mongodb"
+      ? highlightJson(activeQuerySql())
+      : highlight(activeQuerySql(), names(), activeSqlTokens(), activeSqlLineStarts()),
+  );
 
   const activeStatementRange = computed(
     () => {
@@ -434,7 +442,8 @@ export function SqlEditor() {
       onCompletionRequest={async (request) => {
         const tab = queryTab();
         if (!editor || !tab) return;
-        if (connectionKindOf(tab.connectionId) === "redis") {
+        const kind = connectionKindOf(tab.connectionId);
+        if (kind === "redis") {
           const prefix = tab.sql.slice(0, request.offset).match(/[A-Za-z._-]*$/)?.[0] ?? "";
           const upper = prefix.toUpperCase();
           const start = request.offset - prefix.length;
@@ -449,11 +458,34 @@ export function SqlEditor() {
           editor.presentCompletions(request.id, items);
           return;
         }
+        if (kind === "mongodb") {
+          if (tab.connectionId) {
+            const cat = catalogOf(tab.connectionId);
+            const targetDb = activeMongoDbAt(tab.sql, request.offset, cat.defaultSchema);
+            if (targetDb) await loadSchemaObjects(tab.connectionId, targetDb);
+          }
+          if (queryTab()?.id !== tab.id) return;
+          editor?.presentCompletions(request.id, mongoCompletions(tab.sql, request.offset, catalogOf(tab.connectionId)));
+          return;
+        }
         // Lazily load table columns the first time a statement references that table.
         if (tab.connectionId) {
           const connectionId = tab.connectionId;
           const { text, offset } = statementAround(tab.sql, request.offset);
           const catalog = catalogOf(connectionId);
+          // 3-part `SCHEMA.TABLE.` prefix: load both schema objects and that table's columns.
+          const twoPart = twoPartQualifierAt(text, offset);
+          if (twoPart) {
+            const matchedSchema3 = catalog.schemas.find((s) => s.toUpperCase() === twoPart.schema);
+            if (matchedSchema3) {
+              await loadSchemaObjects(connectionId, matchedSchema3);
+              const refreshed = catalogOf(connectionId);
+              const matchedTable3 = refreshed.tables.find(
+                (t) => t.schema.toUpperCase() === twoPart.schema && t.name.toUpperCase() === twoPart.table,
+              );
+              if (matchedTable3) await ensureColumns(connectionId, matchedTable3.schema, matchedTable3.name);
+            }
+          }
           // `SCHEMA.` of a schema not read yet: its tables first (case-insensitive for PG/MySQL/MSSQL).
           const qualifier = qualifierAt(text, offset);
           const matchedSchema = qualifier ? catalog.schemas.find((s) => s.toUpperCase() === qualifier) : undefined;

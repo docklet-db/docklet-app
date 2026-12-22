@@ -12,6 +12,7 @@ import {
   formatDurationUs,
   formatHitRate,
   formatTtl,
+  isRedisGlobPattern,
   parseInspectRows,
   parseRedisInfoRows,
   parseRedisIntReply,
@@ -26,6 +27,7 @@ import {
   type RedisSlowlogEntry,
 } from "../redis/commands";
 import { appearance, editorLineHeightPx } from "../state/appearance";
+import { highlightJson } from "../sql/jsonHighlight";
 import { confirmMutation, copyText } from "../state/commands";
 import { errorText, execute, loadRedisKeyspace, openNativeId, redisKeyspaces, redisRefreshRevision } from "../state/live";
 import { connectionOf, isProdConnection, isReadOnlyConnection, newQueryTab, status, tabs, updateTab } from "../state/store";
@@ -638,6 +640,7 @@ function CollectionItemModal(props: {
           lineHeight={editorLineHeightPx()}
           classes={{ content: "px-4 pt-2.5 font-mono", selection: "bg-signal/25" }}
           defaultValue={untracked(draft)}
+          decorations={jsonInfo().looksJson ? highlightJson(draft()) : undefined}
           onChange={({ value }) => draft.set(value)}
         />
       </View>
@@ -988,6 +991,7 @@ export function RedisBrowser(props: { tabId: string }) {
   const addValue = signal("");
   const addScore = signal("0");
   const editListIndex = signal<number | null>(null);
+  const editZsetMember = signal<string | null>(null);
   const actionError = signal<string | null>(null);
 
   // Multi-select & batch delete state
@@ -1103,6 +1107,17 @@ export function RedisBrowser(props: { tabId: string }) {
       });
       if (token !== scanToken) return;
       const parsed = parseScanRows(res);
+      // When the user searches an exact key name (no `*` / `?` / `[` glob wildcards),
+      // `SCAN 0 MATCH <exact> COUNT 100` on large keyspaces can miss in the first cursor batch.
+      // Probe `@INSPECT` directly in O(1) so exact-key lookups always resolve immediately!
+      if (reset && !isRedisGlobPattern(pat) && !parsed.keys.some((k) => k.key === pat)) {
+        const probeRes = await execute(cid, `@INSPECT ${db()} ${quoteRedisArg(pat)} 1`, { maxRows: 5 }).catch(() => null);
+        if (token !== scanToken) return;
+        const probed = probeRes ? parseInspectRows(probeRes) : null;
+        if (probed && probed.type && probed.type !== "none" && probed.type !== "unknown") {
+          parsed.keys.unshift({ key: pat, type: probed.type, pttl: probed.pttl });
+        }
+      }
       cursor.set(parsed.cursor);
       if (reset) {
         keys.set(parsed.keys);
@@ -1137,6 +1152,7 @@ export function RedisBrowser(props: { tabId: string }) {
     inspectError.set(null);
     actionError.set(null);
     editListIndex.set(null);
+    editZsetMember.set(null);
     addField.set("");
     addValue.set("");
     if (switchedKey) itemFilter.set("");
@@ -1369,6 +1385,15 @@ export function RedisBrowser(props: { tabId: string }) {
     const d = detail();
     if (!keyName || !d) return "未选中键";
     const qk = quoteRedisArg(keyName);
+    if (d.type === "zset") {
+      if (nextValue === item.value) return null;
+      const added = await runWrite(`ZADD ${qk} ${item.score} ${quoteRedisArg(nextValue)}`);
+      if (!added) return actionError() ?? "保存失败";
+      await runWrite(`ZREM ${qk} ${quoteRedisArg(item.value)}`);
+      status.set(`已更新键「${keyName}」`);
+      await inspectKey(keyName);
+      return null;
+    }
     let cmd = "";
     if (d.type === "hash") cmd = `HSET ${qk} ${quoteRedisArg(item.field)} ${quoteRedisArg(nextValue)}`;
     else if (d.type === "list") cmd = `LSET ${qk} ${Number(item.field)} ${quoteRedisArg(nextValue)}`;
@@ -1476,7 +1501,18 @@ export function RedisBrowser(props: { tabId: string }) {
         actionError.set("请输入成员名");
         return;
       }
-      cmd = `ZADD ${qk} ${score} ${quoteRedisArg(addValue())}`;
+      const prevMember = editZsetMember();
+      const ok = await runWrite(`ZADD ${qk} ${score} ${quoteRedisArg(addValue())}`);
+      if (ok) {
+        if (prevMember !== null && prevMember !== addValue()) {
+          await runWrite(`ZREM ${qk} ${quoteRedisArg(prevMember)}`);
+        }
+        addValue.set("");
+        editZsetMember.set(null);
+        status.set(`已更新键「${keyName}」`);
+        await inspectKey(keyName);
+      }
+      return;
     } else if (d.type === "stream") {
       if (!addField().trim()) {
         actionError.set("请输入 Stream 字段名");
@@ -1500,6 +1536,21 @@ export function RedisBrowser(props: { tabId: string }) {
     const d = detail();
     if (!keyName || !d) return;
     const qk = quoteRedisArg(keyName);
+    if (d.type === "list") {
+      const targetIdx = Number(item.field);
+      const firstMatchIdx = d.items.findIndex((it) => it.value === item.value);
+      // When this is a later duplicate occurrence, mark that exact index with a unique sentinel before LREM.
+      if (Number.isInteger(targetIdx) && targetIdx >= 0 && firstMatchIdx >= 0 && Number(d.items[firstMatchIdx].field) !== targetIdx) {
+        const sentinel = `__docklet_del_${Date.now()}_${Math.random().toString(36).slice(2, 8)}__`;
+        const marked = await runWrite(`LSET ${qk} ${targetIdx} ${quoteRedisArg(sentinel)}`, `从「${keyName}」移除索引 [${targetIdx}]？`);
+        if (marked) {
+          await runWrite(`LREM ${qk} 1 ${quoteRedisArg(sentinel)}`);
+          status.set(`已更新键「${keyName}」`);
+          await inspectKey(keyName);
+        }
+        return;
+      }
+    }
     let cmd = "";
     if (d.type === "hash") cmd = `HDEL ${qk} ${quoteRedisArg(item.field)}`;
     else if (d.type === "list") cmd = `LREM ${qk} 1 ${quoteRedisArg(item.value)}`;
@@ -1939,6 +1990,7 @@ export function RedisBrowser(props: { tabId: string }) {
                           lineHeight={editorLineHeightPx()}
                           classes={{ content: "px-4 pt-2.5 font-mono", selection: "bg-signal/25" }}
                           defaultValue={untracked(stringDraft)}
+                          decorations={stringJsonInfo().looksJson ? highlightJson(stringDraft()) : undefined}
                           onChange={({ value }) => stringDraft.set(value)}
                         />
                       </View>
@@ -1995,38 +2047,51 @@ export function RedisBrowser(props: { tabId: string }) {
                               label="新值或成员"
                               mono
                               size="sm"
-                              placeholder={
-                                detail()!.type === "list" && editListIndex() !== null
-                                  ? `修改索引 [${editListIndex()}] 的值`
-                                  : detail()!.type === "set" || detail()!.type === "zset"
-                                    ? "成员名 (member)"
-                                    : "值 (value)"
-                              }
-                              value={addValue()}
-                              onChange={(v) => addValue.set(v)}
-                              onSubmit={() => void addOrUpdateCollectionItem("tail")}
-                            />
-                          </View>
-                          {detail()!.type === "list" && editListIndex() === null ? (
-                            <>
-                              <Button label="头部追加" variant="secondary" size="sm" disabled={saving()} onPress={() => void addOrUpdateCollectionItem("head")} />
-                              <Button label="尾部追加" variant="primary" size="sm" disabled={saving()} onPress={() => void addOrUpdateCollectionItem("tail")} />
-                            </>
-                          ) : (
-                            <>
-                              {editListIndex() !== null ? (
-                                <Button label="取消编辑" variant="ghost" size="sm" onPress={() => { editListIndex.set(null); addValue.set(""); }} />
-                              ) : null}
-                              <Button
-                                label={
-                                  detail()!.type === "hash"
-                                    ? "写入字段"
-                                    : detail()!.type === "list"
-                                      ? "更新索引"
-                                      : detail()!.type === "stream"
-                                        ? "写入消息"
-                                        : "添加成员"
+                                placeholder={
+                                  detail()!.type === "list" && editListIndex() !== null
+                                    ? `修改索引 [${editListIndex()}] 的值`
+                                    : detail()!.type === "zset" && editZsetMember() !== null
+                                      ? `修改成员「${editZsetMember()}」（可改名或改分数）`
+                                      : detail()!.type === "set" || detail()!.type === "zset"
+                                        ? "成员名 (member)"
+                                        : "值 (value)"
                                 }
+                                value={addValue()}
+                                onChange={(v) => addValue.set(v)}
+                                onSubmit={() => void addOrUpdateCollectionItem("tail")}
+                              />
+                            </View>
+                            {detail()!.type === "list" && editListIndex() === null ? (
+                              <>
+                                <Button label="头部追加" variant="secondary" size="sm" disabled={saving()} onPress={() => void addOrUpdateCollectionItem("head")} />
+                                <Button label="尾部追加" variant="primary" size="sm" disabled={saving()} onPress={() => void addOrUpdateCollectionItem("tail")} />
+                              </>
+                            ) : (
+                              <>
+                                {editListIndex() !== null || editZsetMember() !== null ? (
+                                  <Button
+                                    label="取消编辑"
+                                    variant="ghost"
+                                    size="sm"
+                                    onPress={() => {
+                                      editListIndex.set(null);
+                                      editZsetMember.set(null);
+                                      addValue.set("");
+                                    }}
+                                  />
+                                ) : null}
+                                <Button
+                                  label={
+                                    detail()!.type === "hash"
+                                      ? "写入字段"
+                                      : detail()!.type === "list"
+                                        ? "更新索引"
+                                        : detail()!.type === "stream"
+                                          ? "写入消息"
+                                          : detail()!.type === "zset" && editZsetMember() !== null
+                                            ? "更新成员"
+                                            : "添加成员"
+                                  }
                                 variant="primary"
                                 size="sm"
                                 disabled={saving()}
@@ -2094,6 +2159,7 @@ export function RedisBrowser(props: { tabId: string }) {
                                         editListIndex.set(Number(item.field));
                                         addValue.set(item.value);
                                       } else if (detail()!.type === "zset") {
+                                        editZsetMember.set(item.value);
                                         addScore.set(item.score);
                                         addValue.set(item.value);
                                       }
@@ -2175,7 +2241,7 @@ export function RedisBrowser(props: { tabId: string }) {
           item={viewingItem()!}
           readOnly={readOnly()}
           onSave={
-            detail()!.type === "hash" || detail()!.type === "list"
+            detail()!.type === "hash" || detail()!.type === "list" || detail()!.type === "zset"
               ? (nextValue) => saveViewedCollectionItem(viewingItem()!, nextValue)
               : undefined
           }

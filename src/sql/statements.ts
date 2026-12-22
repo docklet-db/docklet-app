@@ -316,15 +316,21 @@ export interface LineCommentEdit {
 }
 
 /**
- * Computes atomic line-level `-- ` toggle edits for 0-based inclusive lines `[startLine..=endLine]`.
- * If every non-empty line in the range already starts with `--` (after leading spaces), uncomments them
+ * Computes atomic line-level `-- ` (or `// ` for MongoDB) toggle edits for 0-based inclusive lines `[startLine..=endLine]`.
+ * If every non-empty line in the range already starts with the marker (after leading spaces), uncomments them
  * preserving indentation; otherwise prefixes each non-empty line at their common minimum indent.
  */
-export function computeCommentEdits(sql: string, startLine: number, endLine: number): LineCommentEdit[] {
+export function computeCommentEdits(
+  sql: string,
+  startLine: number,
+  endLine: number,
+  marker: "--" | "//" = "--",
+): LineCommentEdit[] {
   const lines = sql.split("\n");
   if (lines.length === 0) return [];
   const lo = Math.max(0, Math.min(lines.length - 1, Math.min(startLine, endLine)));
   const hi = Math.max(0, Math.min(lines.length - 1, Math.max(startLine, endLine)));
+  const prefixWithSpace = `${marker} `;
 
   const nonEmpty: number[] = [];
   for (let i = lo; i <= hi; i++) {
@@ -333,15 +339,15 @@ export function computeCommentEdits(sql: string, startLine: number, endLine: num
   if (nonEmpty.length === 0) {
     if (lo !== hi) return [];
     const col = lines[lo].length;
-    return [{ line: lo, startCol: col, endCol: col, text: "-- " }];
+    return [{ line: lo, startCol: col, endCol: col, text: prefixWithSpace }];
   }
 
-  const allCommented = nonEmpty.every((i) => /^\s*--/.test(lines[i]));
+  const allCommented = nonEmpty.every((i) => lines[i].trimStart().startsWith(marker));
   if (allCommented) {
     return nonEmpty.map((i) => {
       const line = lines[i];
       const indent = line.length - line.trimStart().length;
-      const len = line.startsWith("-- ", indent) ? 3 : 2;
+      const len = line.startsWith(prefixWithSpace, indent) ? marker.length + 1 : marker.length;
       return { line: i, startCol: indent, endCol: indent + len, text: "" };
     });
   }
@@ -352,12 +358,17 @@ export function computeCommentEdits(sql: string, startLine: number, endLine: num
     if (indent < minIndent) minIndent = indent;
   }
   if (!Number.isFinite(minIndent)) minIndent = 0;
-  return nonEmpty.map((i) => ({ line: i, startCol: minIndent, endCol: minIndent, text: "-- " }));
+  return nonEmpty.map((i) => ({ line: i, startCol: minIndent, endCol: minIndent, text: prefixWithSpace }));
 }
 
 /** Pure text application of `computeCommentEdits` (used by unit/property tests and fallbacks). */
-export function toggleLineComments(sql: string, startLine: number, endLine: number): string {
-  const edits = computeCommentEdits(sql, startLine, endLine);
+export function toggleLineComments(
+  sql: string,
+  startLine: number,
+  endLine: number,
+  marker: "--" | "//" = "--",
+): string {
+  const edits = computeCommentEdits(sql, startLine, endLine, marker);
   if (edits.length === 0) return sql;
   const lines = sql.split("\n");
   for (const e of edits) {

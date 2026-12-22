@@ -99,6 +99,12 @@ test("toggleLineComments comments and uncomments single and multi-line selection
   // Single empty line inserts `-- ` at end; multi-line all blank is a no-op.
   expect(toggleLineComments("", 0, 0)).toBe("-- ");
   expect(computeCommentEdits("\n  \n", 0, 2)).toEqual([]);
+
+  // MongoDB `// ` comment marker comments and uncomments cleanly.
+  const mongo = '  db.orders.find({\n    "status": "paid"\n  })';
+  const mongoCommented = toggleLineComments(mongo, 0, 2, "//");
+  expect(mongoCommented).toBe('  // db.orders.find({\n  //   "status": "paid"\n  // })');
+  expect(toggleLineComments(mongoCommented, 0, 2, "//")).toBe(mongo);
 });
 
 test("PostgreSQL arrays, T-SQL GO batches, @vars/#temp, and SELECT INTO / EXPLAIN ANALYZE DML guards", () => {

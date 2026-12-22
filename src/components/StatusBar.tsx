@@ -2,7 +2,7 @@ import { effect, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { ENVIRONMENT_META, KIND_LABELS } from "../types/app";
 import { connect } from "../state/commands";
-import { activeConnection, activeTab, cursor, isReadOnlyConnection, status } from "../state/store";
+import { activeConnection, activeDatabaseOf, activeTab, cursor, isReadOnlyConnection, status, supportsDbSwitch } from "../state/store";
 import { sessions } from "../state/live";
 import { Hint } from "../ui/Button";
 import { Badge, Dot } from "../ui/surface";
@@ -40,7 +40,8 @@ export function StatusBar(props: { health: string | null }) {
   const connectionLabel = () => {
     const conn = activeConnection();
     if (!conn) return "未选择连接";
-    const dbPart = conn.config.kind === "postgres" && conn.config.database.trim() ? ` · ${conn.config.database.trim()}` : "";
+    const db = supportsDbSwitch(conn.config.kind) ? activeDatabaseOf(conn.config) : "";
+    const dbPart = db ? ` · ${db}` : "";
     return `${conn.name}${dbPart} · ${KIND_LABELS[conn.config.kind]}${state().text}`;
   };
 

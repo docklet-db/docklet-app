@@ -19,10 +19,10 @@ import {
 } from "../sql/select";
 import { qualifyTable } from "../sql/ddl";
 import { type DataEdits, editCount, editStatements, isBinary, keyId, type Typed, validateTyped, valueText } from "../sql/edits";
-import { copyText, saveDataEdits } from "../state/commands";
+import { connect, copyText, saveDataEdits } from "../state/commands";
 import { EXPORT_FORMATS, exportTableRows } from "../state/exporting";
 import { cellFilter, cellText, looksLikeHeaderRow, mapPastedRowsToInserts, parseTabularPaste } from "../state/gridText";
-import { cachedDetails, ensureDetails, errorText } from "../state/live";
+import { cachedDetails, ensureColumns, ensureDetails, errorText, openNativeId } from "../state/live";
 import { appearance, editorLineHeightPx, gridFontFamily, gridFontSize, gridRowHeight, gridStripe, nullDisplayText } from "../state/appearance";
 import {
   applyHeaderColumnMove,
@@ -45,7 +45,7 @@ import {
 import { ColumnManager, type ManagedColumn } from "./ColumnManager";
 import { activeTabId, connectionKindOf, exportDialog, hasOpenModal, importDialog, isReadOnlyConnection, openTableFiltered, setDataEdits, setFilterDraft, setTableQuery, status, tableColumns, tableColumnsState, tableDataRevision, tabs } from "../state/store";
 import { fetchLiveCount, fetchLivePage, getCachedPage, prefetchLivePage, setCachedPage, type TablePage } from "../state/tableData";
-import { CheckField, Row, SelectField, TextField } from "../ui/form";
+import { CheckField, Row, Segmented, SelectField, TextField } from "../ui/form";
 import { Button, IconButton } from "../ui/Button";
 import { gridSelection } from "./gridSelection";
 import { FindBar, gridFind } from "./FindBar";
@@ -102,7 +102,15 @@ export function TableDataView(props: { tabId: string }) {
   const dataType = (column: string) => columns().find((c) => c.name === column)?.dataType ?? "";
 
   const columnsState = computed(() => tableColumnsState(tab()));
+  const connectedNativeId = computed(() => (tab().connectionId ? openNativeId(tab().connectionId!) : null));
   const EMPTY: TablePage = { columns: [], rows: [], total: 0, hasMore: false, offset: 0 };
+
+  effect(() => {
+    const connId = tab().connectionId;
+    if (connId && connectedNativeId()) {
+      void ensureColumns(connId, object().schema, object().name);
+    }
+  });
 
   // Fetch rows immediately when no column-typed filters are active (in parallel
   // with describeTable), cutting initial table-open latency in half. Total row
@@ -113,7 +121,7 @@ export function TableDataView(props: { tabId: string }) {
   const pageKeyFor = (connId: string, schema: string, name: string, colsLen: number, q: TableQuery, rev: number, dataRev: number) =>
     JSON.stringify([connId, schema, name, q.filters.length > 0 ? colsLen : 0, q, rev, dataRev]);
   const request = computed(() => {
-    if (!liveTab() || tab().pane !== "data") return "";
+    if (!liveTab() || tab().pane !== "data" || !connectedNativeId()) return "";
     const q = query();
     // Unfiltered table opens don't need column metadata to run SELECT *;
     // typed filters do, so wait for columns only when filters exist.
@@ -625,10 +633,16 @@ export function TableDataView(props: { tabId: string }) {
   const rowForm = signal<{ index: number | null } | null>(null);
   const bulkEditOpen = signal(false);
   const pasteRowsOpen = signal(false);
-  const preview = signal(false);
+  const previewMode = signal<"diff" | "sql" | null>(null);
   const statements = computed(() =>
     editStatements(object().schema, object().name, columns(), edits(), dialect()).map((s) => `${s.sql};`).join("\n"),
   );
+  const pkColumns = computed(() => columns().filter((c) => c.primaryKey));
+  const formatPkSummary = (keyVals: Value[]) => {
+    const pks = pkColumns();
+    if (!pks.length) return JSON.stringify(keyVals);
+    return pks.map((c, i) => `${c.name} = ${keyVals[i] ? formatValue(keyVals[i], "NULL") : "NULL"}`).join(", ");
+  };
   function discard() {
     setDataEdits(tab().id, { updates: {}, inserts: [], deletes: {} });
   }
@@ -661,8 +675,8 @@ export function TableDataView(props: { tabId: string }) {
     if (!isActiveData() && quickEdit()) quickEdit.set(null);
   });
   effect(() => {
-    if (!preview()) return;
-    return keymap.bind({ escape: () => preview.set(false) }, { when: "always" });
+    if (!previewMode()) return;
+    return keymap.bind({ escape: () => previewMode.set(null) }, { when: "always" });
   });
 
   // The grid's props, each a computed of only what it shows: an edit of the
@@ -682,6 +696,16 @@ export function TableDataView(props: { tabId: string }) {
       const key = keyOf(r);
       return key ? keyId(key) : null;
     });
+  });
+  const origRowByKey = computed(() => {
+    const map = new Map<string, Value[]>();
+    const p = page();
+    const ids = rowKeyIds();
+    for (let r = 0; r < p.rows.length; r++) {
+      const id = ids[r];
+      if (id) map.set(id, p.rows[r]);
+    }
+    return map;
   });
   const gridCellClasses = computed(() => {
     const p = page();
@@ -976,17 +1000,7 @@ export function TableDataView(props: { tabId: string }) {
               hint="从 Excel / CSV 粘贴多行数据加入待写入新增行（自动识别表头）"
               onPress={() => pasteRowsOpen.set(true)}
             />
-            <Button
-              label="快速编辑"
-              icon="pencil"
-              variant="ghost"
-              size="sm"
-              keys="f2"
-              hint="在上方单行快捷栏直接修改选中单元格，按 Tab 连续编辑下一列"
-              disabled={!singleEditableCell()}
-              selected={!!quickEdit()}
-              onPress={() => openQuickEdit()}
-            />
+            <ToolbarSeparator />
             {editableTargetsInSelection().length > 1 ? (
               <Button
                 label={`批量设值 (${editableTargetsInSelection().length})`}
@@ -998,15 +1012,29 @@ export function TableDataView(props: { tabId: string }) {
                 onPress={() => bulkEditOpen.set(true)}
               />
             ) : (
-              <Button
-                label="编辑单元格"
-                icon="pencil"
-                variant="ghost"
-                size="sm"
-                hint="在弹窗编辑器中修改或格式化 JSON / 长文本"
-                disabled={!singleCell()}
-                onPress={() => viewCell(singleCell()!.top, singleCell()!.left + ROW_NUMBER)}
-              />
+              <>
+                <Button
+                  label="快速编辑"
+                  icon="pencil"
+                  variant="ghost"
+                  size="sm"
+                  keys="f2"
+                  hint="在上方单行快捷栏直接修改选中单元格，按 Tab 连续编辑下一列"
+                  disabled={!singleEditableCell()}
+                  selected={!!quickEdit()}
+                  onPress={() => openQuickEdit()}
+                />
+                <Button
+                  label="弹窗编辑"
+                  accessibilityLabel="编辑单元格"
+                  icon="file-code"
+                  variant="ghost"
+                  size="sm"
+                  hint="在弹窗编辑器中修改或格式化 JSON / 多行文本"
+                  disabled={!singleCell()}
+                  onPress={() => viewCell(singleCell()!.top, singleCell()!.left + ROW_NUMBER)}
+                />
+              </>
             )}
             <Button
               label={selectionDeleted() ? "取消删除选中行" : "删除选中行"}
@@ -1066,6 +1094,9 @@ export function TableDataView(props: { tabId: string }) {
           disabled={!page().rows.length}
           onPress={find.show}
         />
+        {page().rows.length || (!object().view && !readOnly() && tab().connectionId) || (page().total ?? 0) > 0 ? (
+          <ToolbarSeparator />
+        ) : null}
         {page().rows.length ? (
           <Button
             label="复制为"
@@ -1153,7 +1184,13 @@ export function TableDataView(props: { tabId: string }) {
           onCancel={() => quickEdit.set(null)}
         />
       ) : null}
-      {pageError() ? (
+      {!connectedNativeId() ? (
+        <Empty icon="database" title="数据库尚未连接" detail="连接后将自动加载此表数据">
+          {tab().connectionId ? (
+            <Button label="立即连接" variant="primary" onPress={() => void connect(tab().connectionId!)} />
+          ) : null}
+        </Empty>
+      ) : pageError() ? (
         <Empty icon="close" tone="destructive" title="读取数据失败" detail={pageError()!}>
           {query().where ? <Button label="清除 WHERE 条件" onPress={clearWhere} /> : null}
           <Button label="重试" icon="refresh" onPress={() => reload.set(reload() + 1)} />
@@ -1283,7 +1320,8 @@ export function TableDataView(props: { tabId: string }) {
                 .filter((t) => t)
                 .join(" · ")}
             </Text>
-            <BarButton label="查看将执行的 SQL" onPress={() => preview.set(true)} />
+            <BarButton label="修改明细" onPress={() => previewMode.set("diff")} />
+            <BarButton label="查看将执行的 SQL" onPress={() => previewMode.set("sql")} />
             <BarButton label="撤销全部修改" onPress={discard} />
             <BarButton label="写入数据库" primary onPress={() => void saveDataEdits(tab().id)} />
           </View>
@@ -1392,30 +1430,117 @@ export function TableDataView(props: { tabId: string }) {
         />
       ) : null}
 
-      {preview() ? (
+      {previewMode() ? (
         <Panel
-          label="将执行的 SQL"
-          title="将执行的 SQL"
-          subtitle={`${counts().total} 处修改，按删除、修改、新增的顺序执行`}
+          label="待写入修改核对"
+          title="核对待写入数据库的修改"
+          subtitle={`${object().schema}.${object().name} · 共 ${counts().total} 处修改，将按删除、修改、新增顺序执行`}
           width="lg"
-          height="h-[400px]"
-          onClose={() => preview.set(false)}
-          footerStart={<Button label="复制" icon="copy" variant="ghost" onPress={() => void copyText(statements(), " SQL")} />}
+          height="h-[460px]"
+          onClose={() => previewMode.set(null)}
+          footerStart={<Button label="复制 SQL" icon="copy" variant="ghost" onPress={() => void copyText(statements(), " SQL")} />}
           footer={
             <>
-              <Button label="关闭" onPress={() => preview.set(false)} />
+              <Button label="关闭" onPress={() => previewMode.set(null)} />
               <Button
                 label="写入数据库"
                 variant="primary"
                 onPress={() => {
-                  preview.set(false);
+                  previewMode.set(null);
                   void saveDataEdits(tab().id);
                 }}
               />
             </>
           }
         >
-          <SqlCodeView class="flex-1 bg-background border-t border-border" label="将执行的 SQL" value={statements()} />
+          <View class="flex-1 min-h-0">
+            <View class="flex-row items-center justify-between gap-2 px-4 h-9 border-y border-border bg-muted/35">
+              <View class="flex-row items-center gap-1.5">
+                {counts().deleted > 0 ? <Badge tone="danger" label={`删除 ${counts().deleted} 行`} /> : null}
+                {counts().updated > 0 ? <Badge tone="warning" label={`修改 ${counts().updated} 行`} /> : null}
+                {counts().inserted > 0 ? <Badge tone="success" label={`新增 ${counts().inserted} 行`} /> : null}
+              </View>
+              <Segmented<"diff" | "sql">
+                label="修改预览模式"
+                bareLabels
+                size="sm"
+                inline
+                value={previewMode()!}
+                options={[
+                  { value: "diff", label: "修改前后对照" },
+                  { value: "sql", label: "将执行的 SQL" },
+                ]}
+                onChange={(m) => previewMode.set(m)}
+              />
+            </View>
+            {previewMode() === "sql" ? (
+              <SqlCodeView class="flex-1 bg-background" label="将执行的 SQL" value={statements()} />
+            ) : (
+              <Scroll class="flex-1 bg-background">
+                <View class="p-3.5 gap-2.5">
+                  {Object.entries(edits().deletes).map(([, keyVals]) => (
+                    <View class="p-2.5 rounded-(--radius) border border-destructive/40 bg-destructive/6 gap-1">
+                      <View class="flex-row items-center gap-2">
+                        <Badge tone="danger" label="删除行" />
+                        <Text class="flex-1 text-ui-xs font-mono font-medium text-foreground line-clamp-1">{formatPkSummary(keyVals)}</Text>
+                      </View>
+                    </View>
+                  ))}
+                  {Object.entries(edits().updates)
+                    .filter(([id]) => !(id in edits().deletes))
+                    .map(([id, upd]) => {
+                      const origRow = origRowByKey().get(id);
+                      const colIdxByName = new Map(page().columns.map((c, idx) => [c.name, idx]));
+                      return (
+                        <View class="p-2.5 rounded-(--radius) border border-warning/45 bg-warning/6 gap-1.5">
+                          <View class="flex-row items-center gap-2">
+                            <Badge tone="warning" label="修改行" />
+                            <Text class="flex-1 text-ui-xs font-mono font-medium text-foreground line-clamp-1">{formatPkSummary(upd.key)}</Text>
+                          </View>
+                          <View class="gap-1 pl-1">
+                            {Object.entries(upd.values).map(([colName, nextVal]) => {
+                              const cIdx = colIdxByName.get(colName);
+                              const oldCell = origRow && cIdx !== undefined ? origRow[cIdx] : undefined;
+                              const oldText =
+                                oldCell === undefined
+                                  ? "（跨页行）"
+                                  : oldCell.type === "null"
+                                    ? "NULL"
+                                    : formatValue(oldCell, "NULL");
+                              const newText = nextVal === null ? "NULL" : nextVal;
+                              return (
+                                <View class="flex-row items-center gap-1.5 flex-wrap">
+                                  <Text class="text-ui-xs font-mono font-semibold text-foreground">{colName}</Text>
+                                  <Text class="text-ui-xs font-mono text-muted-foreground line-through line-clamp-1">{oldText}</Text>
+                                  <Text class="text-ui-xs text-muted-foreground">→</Text>
+                                  <Text class={`text-ui-xs font-mono font-medium line-clamp-1 ${nextVal === null ? "italic text-muted-foreground" : "text-warning"}`}>{newText}</Text>
+                                </View>
+                              );
+                            })}
+                          </View>
+                        </View>
+                      );
+                    })}
+                  {edits().inserts.map((ins, idx) => {
+                    const nonNull = Object.entries(ins).filter(([, v]) => v !== null);
+                    return (
+                      <View class="p-2.5 rounded-(--radius) border border-success/40 bg-success/6 gap-1.5">
+                        <View class="flex-row items-center gap-2">
+                          <Badge tone="success" label={`新增行 #${idx + 1}`} />
+                          <Text class="text-ui-xs text-muted-foreground">{`已填写 ${nonNull.length} 个字段`}</Text>
+                        </View>
+                        <View class="flex-row flex-wrap gap-x-3 gap-y-1 pl-1">
+                          {nonNull.map(([colName, val]) => (
+                            <Text class="text-ui-xs font-mono text-foreground line-clamp-1">{`${colName} = ${val}`}</Text>
+                          ))}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              </Scroll>
+            )}
+          </View>
         </Panel>
       ) : null}
     </View>

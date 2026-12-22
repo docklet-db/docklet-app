@@ -7,6 +7,7 @@ import {
   formatDurationUs,
   formatHitRate,
   formatTtl,
+  isRedisGlobPattern,
   isRedisMutation,
   parseInspectRows,
   parseKeyspaceRows,
@@ -155,4 +156,12 @@ test("chunkKeys, buildBatchDeleteCommand, and parseRedisIntReply handle batch UN
     { id: 7, timestampSec: 1734400000, durationUs: 15250, command: "KEYS *", client: "127.0.0.1:5001 (cli)" },
   ]);
   expect(formatDurationUs(15250)).toBe("15.25 ms");
+});
+
+test("isRedisGlobPattern distinguishes literal key names from wildcard patterns", () => {
+  expect(isRedisGlobPattern("rq:job:e0dd60fd-e96b-4b33")).toBe(false);
+  expect(isRedisGlobPattern("user\\*literal")).toBe(false);
+  expect(isRedisGlobPattern("rq:job:*")).toBe(true);
+  expect(isRedisGlobPattern("session:?")).toBe(true);
+  expect(isRedisGlobPattern("slot:[0-9]")).toBe(true);
 });

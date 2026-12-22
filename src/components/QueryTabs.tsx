@@ -14,6 +14,12 @@ const tabIds = computed(() => tabs().map((t) => t.id), {
   equals: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]),
 });
 
+const multiConnectionsOpen = computed(() => {
+  const ids = new Set<string>();
+  for (const t of tabs()) if (t.connectionId) ids.add(t.connectionId);
+  return ids.size > 1;
+});
+
 function Item(props: { label: string; disabled?: boolean; onSelect: () => void }) {
   return (
     <MenuItem
@@ -53,11 +59,14 @@ function TabItem(props: { tabId: string }) {
   const connection = computed(() => connections().find((c) => c.id === tab().connectionId), { equals: Object.is });
   const pending = computed(() => unsavedCount(tab()) > 0);
   const running = computed(() => tab().running != null);
-  // Show connection name when another open tab has the same title on a different connection.
-  const duplicate = computed(() => {
+  // Show connection name whenever tabs span 2+ distinct connections (or collide on title).
+  const showConnLabel = computed(() => {
     const t = tab();
+    if (!t.connectionId) return false;
+    if (multiConnectionsOpen()) return true;
     return tabs().some((other) => other.id !== t.id && other.title === t.title && other.connectionId !== t.connectionId);
   });
+  const isProd = computed(() => connection()?.environment === "prod");
   const envTone = computed(() => {
     const env = connection()?.environment;
     if (!env) return null;
@@ -72,12 +81,16 @@ function TabItem(props: { tabId: string }) {
         <View
           class={
             active()
-              ? "h-7 flex-row items-center pl-2.5 pr-1 gap-1.5 rounded-(--radius) bg-background border border-border/80 shadow-2xs transition-colors duration-100"
-              : "h-7 flex-row items-center pl-2.5 pr-1 gap-1.5 rounded-(--radius) border border-transparent hover:bg-background/60 transition-colors duration-100"
+              ? isProd()
+                ? "h-7 flex-row items-center pl-2.5 pr-1 gap-1.5 rounded-(--radius) bg-background border border-destructive/55 shadow-2xs transition-colors duration-100"
+                : "h-7 flex-row items-center pl-2.5 pr-1 gap-1.5 rounded-(--radius) bg-background border border-border/80 shadow-2xs transition-colors duration-100"
+              : isProd()
+                ? "h-7 flex-row items-center pl-2.5 pr-1 gap-1.5 rounded-(--radius) bg-destructive/6 border border-destructive/25 hover:bg-destructive/10 transition-colors duration-100"
+                : "h-7 flex-row items-center pl-2.5 pr-1 gap-1.5 rounded-(--radius) border border-transparent hover:bg-background/60 transition-colors duration-100"
           }
         >
           <Button
-            class="flex-row items-center gap-1.5 max-w-64 min-w-0"
+            class="flex-row items-center gap-1.5 max-w-68 min-w-0"
             accessibilityLabel={tab().title}
             tooltip={connection() ? `${tab().title} · ${connection()!.name}` : `${tab().title} · 未选择连接`}
             onPress={() => activeTabId.set(props.tabId)}
@@ -104,14 +117,18 @@ function TabItem(props: { tabId: string }) {
                           : "query"
                 }
                 size={12}
-                tone={active() ? "signal" : "muted-foreground"}
+                tone={isProd() ? "destructive" : active() ? "signal" : "muted-foreground"}
               />
             )}
-            {connection()?.environment ? (
+            {isProd() ? (
+              <View class="px-1 h-4 shrink-0 justify-center rounded bg-destructive/15">
+                <Text class="text-ui-xs font-medium text-destructive line-clamp-1">生产</Text>
+              </View>
+            ) : connection()?.environment ? (
               <Dot tone={envTone()!} />
             ) : null}
             <Text class={`min-w-0 shrink ${active() ? "text-ui-sm font-medium text-foreground line-clamp-1" : "text-ui-sm text-muted-foreground line-clamp-1"}`}>{tab().title}</Text>
-            {connection() && duplicate() ? (
+            {connection() && showConnLabel() ? (
               <Text class="max-w-24 shrink-0 text-ui-xs text-muted-foreground line-clamp-1">{`· ${connection()!.name}`}</Text>
             ) : null}
           </Button>

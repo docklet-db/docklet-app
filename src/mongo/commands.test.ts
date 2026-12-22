@@ -1,13 +1,20 @@
 import { expect, test } from "nsh/test";
 import {
+  activeMongoDbAt,
   buildAggregateCmd,
   buildFindCmd,
   buildReplaceCmd,
+  flattenMongoDocsForTable,
+  formatMongoDocsExport,
   isMutatingMongoCommand,
+  mongoCommandAt,
+  mongoCompletions,
   parseJsonArrayInput,
   parseJsonObjectInput,
   parseMongoDocumentRows,
   parseMongoIndexes,
+  splitMongoCommands,
+  stripTopLevelId,
   summarizeDocument,
 } from "./commands";
 
@@ -91,4 +98,82 @@ test("parseMongoDocumentRows, summarizeDocument and parseMongoIndexes decode dri
     elapsedMs: 1,
   });
   expect(indexes).toEqual([{ name: "email_1", keys: '{"email":1}', unique: true, sparse: false, ttlSeconds: null }]);
+});
+
+test("flattenMongoDocsForTable, stripTopLevelId, and formatMongoDocsExport support table view, clone, and exports", () => {
+  const docs = parseMongoDocumentRows({
+    queryId: "q-table",
+    columns: [],
+    rows: [
+      [
+        { type: "text", value: "507f1f77bcf86cd799439011" },
+        { type: "text", value: '{"_id":{"$oid":"507f1f77bcf86cd799439011"}}' },
+        { type: "text", value: '{"name":"Ada","_id":{"$oid":"507f1f77bcf86cd799439011"},"amount":42,"tags":["vip"]}' },
+        { type: "int", value: 4 },
+      ],
+      [
+        { type: "text", value: "507f1f77bcf86cd799439012" },
+        { type: "text", value: '{"_id":{"$oid":"507f1f77bcf86cd799439012"}}' },
+        { type: "text", value: '{"_id":{"$oid":"507f1f77bcf86cd799439012"},"email":"bob@example.com"}' },
+        { type: "int", value: 2 },
+      ],
+    ],
+    rowsAffected: null,
+    truncated: false,
+    elapsedMs: 1,
+  });
+
+  const flat = flattenMongoDocsForTable(docs);
+  expect(flat.columns).toEqual(["_id", "name", "amount", "tags", "email"]);
+  expect(flat.rows[0]).toMatchObject({
+    c_0: "507f1f77bcf86cd799439011",
+    c_1: "Ada",
+    c_2: "42",
+    c_3: '["vip"]',
+    c_4: "",
+  });
+  expect(flat.rows[1].c_4).toBe("bob@example.com");
+
+  const stripped = JSON.parse(stripTopLevelId(docs[0].prettyJson)) as Record<string, unknown>;
+  expect("_id" in stripped).toBe(false);
+  expect(stripped.name).toBe("Ada");
+
+  expect(formatMongoDocsExport(docs, "jsonl").trim().split("\n").length).toBe(2);
+  expect(JSON.parse(formatMongoDocsExport(docs, "json")).length).toBe(2);
+});
+
+test("splitMongoCommands, mongoCommandAt, and mongoCompletions handle strings, // comments, nesting, and db.<coll>.<method>", () => {
+  const script = [
+    "// switch to shop",
+    "use shop;",
+    "db.orders.find({",
+    '  // inline comment stripped, URL and ; preserved',
+    '  "url": "https://example.com/a;b",',
+    '  "status": "paid"',
+    "})",
+    "  .sort({ createdAt: -1 })",
+    "show collections",
+  ].join("\n");
+
+  const cmds = splitMongoCommands(script);
+  expect(cmds.length).toBe(3);
+  expect(cmds[0].text).toBe("use shop");
+  expect(cmds[1].text).toContain('"url": "https://example.com/a;b"');
+  expect(cmds[1].text).toContain(".sort({ createdAt: -1 })");
+  expect(cmds[1].text).not.toContain("inline comment");
+  expect(cmds[2].text).toBe("show collections");
+  expect(mongoCommandAt(script, script.indexOf('"status"'))?.text).toBe(cmds[1].text);
+
+  const cat = {
+    defaultSchema: "admin",
+    schemas: ["admin", "shop"],
+    tables: [
+      { schema: "shop", name: "orders", view: false },
+      { schema: "shop", name: "order_items", view: false },
+    ],
+  };
+  expect(activeMongoDbAt("use shop;\ndb.", 13, "admin")).toBe("shop");
+  expect(mongoCompletions("use s", 5, cat).map((c) => c.label)).toEqual(["shop"]);
+  expect(mongoCompletions("use shop;\ndb.ord", 16, cat).map((c) => c.label)).toEqual(["orders", "order_items"]);
+  expect(mongoCompletions("use shop;\ndb.orders.fi", 22, cat).map((c) => c.label)).toEqual(["find", "findOne"]);
 });

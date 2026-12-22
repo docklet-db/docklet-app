@@ -20,8 +20,8 @@ import {
   unstageChange,
 } from "../state/store";
 import { gridFontFamily, gridFontSize, gridRowHeight, gridStripe } from "../state/appearance";
-import { applyStructureChanges, copyText } from "../state/commands";
-import { sessions } from "../state/live";
+import { applyStructureChanges, connect, copyText } from "../state/commands";
+import { cachedDetails, ensureColumns, sessions } from "../state/live";
 import { ENVIRONMENT_META } from "../types/app";
 import type { ColumnInfo } from "../types/database";
 import { ColumnDialog } from "./ColumnDialog";
@@ -74,9 +74,14 @@ export function TableDesigner(props: { tabId: string }) {
   // Keep TableDataView mounted once visited so switching 数据 ↔ 列 ↔ 索引 ↔ DDL
   // is instantaneous and preserves scroll position, selection and WHERE input.
   const dataMounted = signal(untracked(pane) === "data");
+  const isConnected = computed(() => sessions()[tab().connectionId ?? ""]?.state === "open");
   effect(() => {
     if (pane() === "data") dataMounted.set(true);
-    if (isActive() && DETAIL_PANES.includes(pane())) refreshDetails(false);
+    const cid = tab().connectionId;
+    if (cid && isConnected()) {
+      void ensureColumns(cid, object().schema, object().name);
+      if (isActive() && DETAIL_PANES.includes(pane())) refreshDetails(false);
+    }
   });
 
   const structure = computed<StructureRow[]>(() => {
@@ -165,6 +170,11 @@ export function TableDesigner(props: { tabId: string }) {
   const connected = () => sessions()[tab().connectionId ?? ""]?.state === "open";
   const connection = () => connectionOf(tab().connectionId);
   const readOnly = () => isReadOnlyConnection(tab().connectionId);
+  const loadedDetails = computed(() => {
+    const cid = tab().connectionId;
+    const d = cid ? cachedDetails(cid, object().schema, object().name) : null;
+    return d?.state === "ready" ? d.value : null;
+  });
 
   return (
     <View class="flex-1 bg-background">
@@ -180,17 +190,25 @@ export function TableDesigner(props: { tabId: string }) {
             object().view
               ? [
                   { value: "data", label: "数据" },
-                  { value: "columns", label: "列" },
+                  { value: "columns", label: "列", count: structure().length > 0 ? structure().length : null },
                   { value: "info", label: "信息" },
                   { value: "ddl", label: "DDL" },
                 ]
               : [
                   { value: "data", label: "数据" },
-                  { value: "columns", label: "列" },
-                  { value: "indexes", label: "索引" },
-                  { value: "constraints", label: "约束" },
-                  { value: "foreignKeys", label: "外键" },
-                  { value: "triggers", label: "触发器" },
+                  { value: "columns", label: "列", count: structure().length > 0 ? structure().length : null },
+                  { value: "indexes", label: "索引", count: loadedDetails() ? loadedDetails()!.indexes.length : null },
+                  {
+                    value: "constraints",
+                    label: "约束",
+                    count: loadedDetails() ? loadedDetails()!.constraints.filter((c) => c.kind !== "foreignKey").length : null,
+                  },
+                  {
+                    value: "foreignKeys",
+                    label: "外键",
+                    count: loadedDetails() ? loadedDetails()!.constraints.filter((c) => c.kind === "foreignKey").length : null,
+                  },
+                  { value: "triggers", label: "触发器", count: loadedDetails() ? loadedDetails()!.triggers.length : null },
                   { value: "info", label: "信息" },
                   { value: "ddl", label: "DDL" },
                 ]
@@ -268,7 +286,13 @@ export function TableDesigner(props: { tabId: string }) {
             </Text>
           </View>
 
-          {structure().length === 0 ? (
+          {!connected() ? (
+            <Empty icon="database" title="数据库尚未连接" detail="连接后将自动读取列结构">
+              {tab().connectionId ? (
+                <Button label="立即连接" variant="primary" onPress={() => void connect(tab().connectionId!)} />
+              ) : null}
+            </Empty>
+          ) : structure().length === 0 ? (
             "error" in (tableColumnsState(tab()) ?? {}) ? (
               <Empty icon="close" tone="destructive" title="读取列信息失败" detail={(tableColumnsState(tab()) as { error: string }).error} />
             ) : tableColumnsState(tab()) ? (

@@ -1,11 +1,12 @@
-// One-click database switcher for PostgreSQL connections: reads connectable
-// databases from `pg_database`, supports instant search or manual entry, and
-// reconnects the session cleanly after checking uncommitted changes.
+// One-click database switcher for PostgreSQL, SQL Server, and MySQL connections:
+// reads connectable databases from the server, supports instant search or manual
+// entry, and reconnects the session cleanly after checking uncommitted changes.
 import { computed, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { switchPostgresDatabase } from "../state/commands";
-import { loadPostgresDatabases, openNativeId, pgDatabases } from "../state/live";
-import { connections, pgDbPicker } from "../state/store";
+import { switchDatabase } from "../state/commands";
+import { loadServerDatabases, openNativeId, pgDatabases } from "../state/live";
+import { activeDatabaseOf, connections, pgDbPicker } from "../state/store";
+import { KIND_LABELS } from "../types/app";
 import { Button } from "../ui/Button";
 import { SearchField, TextField } from "../ui/form";
 import { Icon } from "../ui/Icon";
@@ -13,10 +14,9 @@ import { Badge, Notice, Panel } from "../ui/surface";
 
 export function PostgresDbPickerDialog(props: { connectionId: string }) {
   const connection = computed(() => connections().find((c) => c.id === props.connectionId) ?? null);
-  const currentDb = computed(() => {
-    const cfg = connection()?.config;
-    return cfg?.kind === "postgres" ? (cfg.database.trim() || "postgres") : "";
-  });
+  const kind = computed(() => connection()?.config.kind ?? "postgres");
+  const engineLabel = computed(() => KIND_LABELS[kind()]);
+  const currentDb = computed(() => activeDatabaseOf(connection()?.config));
   const isConnected = computed(() => Boolean(openNativeId(props.connectionId)));
 
   const query = signal("");
@@ -25,7 +25,7 @@ export function PostgresDbPickerDialog(props: { connectionId: string }) {
   const switchError = signal<string | null>(null);
 
   if (isConnected()) {
-    void loadPostgresDatabases(props.connectionId);
+    void loadServerDatabases(props.connectionId, kind());
   }
 
   const loaded = computed(() => pgDatabases()[props.connectionId]);
@@ -59,7 +59,7 @@ export function PostgresDbPickerDialog(props: { connectionId: string }) {
     switching.set(next);
     switchError.set(null);
     try {
-      const ok = await switchPostgresDatabase(props.connectionId, next);
+      const ok = await switchDatabase(props.connectionId, next);
       if (ok) {
         pgDbPicker.set(null);
       } else if (!openNativeId(props.connectionId)) {
@@ -74,10 +74,10 @@ export function PostgresDbPickerDialog(props: { connectionId: string }) {
 
   return (
     <Panel
-      label="切换 PostgreSQL 数据库"
+      label={`切换 ${engineLabel()} 数据库`}
       icon="database"
-      title="切换 PostgreSQL 数据库"
-      subtitle={`${connection()?.name ?? ""} · 当前库：${currentDb()} · 切换后将重新连接会话`}
+      title={`切换 ${engineLabel()} 数据库`}
+      subtitle={`${connection()?.name ?? ""} · 当前库：${currentDb() || "未指定默认库"} · 切换后将重新连接会话`}
       onClose={close}
       footer={
         <>
@@ -87,7 +87,7 @@ export function PostgresDbPickerDialog(props: { connectionId: string }) {
               icon="refresh"
               variant="ghost"
               disabled={Boolean(switching()) || loaded()?.state === "loading"}
-              onPress={() => void loadPostgresDatabases(props.connectionId, true)}
+              onPress={() => void loadServerDatabases(props.connectionId, kind(), true)}
             />
           ) : null}
           <View class="flex-1" />

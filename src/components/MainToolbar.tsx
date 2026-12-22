@@ -133,29 +133,28 @@ export function MainToolbar() {
 
         <View class="flex-1 min-w-2" />
 
-        {/* Center: quick switcher command pill & global search */}
-        <View class="flex-row items-center gap-1 flex-1 max-w-88 min-w-36 justify-center">
+        {/* Center: quick switcher command pill (⌘P) & cross-table global search pill (⌘K) */}
+        <View class="flex-row items-center gap-1.5 flex-1 max-w-96 min-w-36 justify-center">
           <BaseButton
             accessibilityLabel="快速打开"
             tooltip={<Hint text="快速切换表、视图、标签或执行命令" keys={SHORTCUTS.quickOpen} />}
-            class="flex-row items-center gap-1.5 flex-1 min-w-28 max-w-64 h-7 px-2.5 rounded-(--radius) bg-background/90 border border-border/85 hover:border-input transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/50"
+            class="flex-row items-center gap-1.5 flex-1 min-w-28 max-w-60 h-7 px-2.5 rounded-(--radius) bg-background/90 border border-border/85 hover:border-input transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/50"
             onPress={() => quickOpen.set(true)}
           >
             <Icon name="search" size={13} tone="muted-foreground" />
             <Text class="flex-1 min-w-0 text-ui-sm text-muted-foreground line-clamp-1">搜索表、视图或命令</Text>
             <Kbd keys={SHORTCUTS.quickOpen} />
           </BaseButton>
-          <Button
-            icon="search"
-            label="全局搜索"
+          <BaseButton
             accessibilityLabel="全局搜索（字段 / 注释 / 数据）"
-            variant="ghost"
-            size="sm"
-            class="shrink-0"
-            keys={SHORTCUTS.globalSearch}
-            hint="跨表搜索字段名、注释、索引、约束或表数据"
+            tooltip={<Hint text="跨表搜索字段名、注释、索引、约束或表数据" keys={SHORTCUTS.globalSearch} />}
+            class="flex-row items-center gap-1.5 shrink-0 h-7 px-2 rounded-(--radius) bg-muted/55 border border-border/75 hover:bg-accent hover:border-input transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/50"
             onPress={() => globalSearchDialog.set({})}
-          />
+          >
+            <Icon name="schema" size={12} tone="signal" />
+            <Text class="text-ui-xs font-medium text-foreground line-clamp-1">全局搜索</Text>
+            <Kbd keys={SHORTCUTS.globalSearch} />
+          </BaseButton>
         </View>
 
         <View class="flex-1 min-w-2" />

@@ -9,6 +9,7 @@ import { confirmDeleteConnection, connect, copyText, disconnect, openEditConnect
 import { cachedColumns, defaultSchemaOf, ensureColumns, loadSchemaObjects, schemaLists, schemaObjects, sessions } from "../state/live";
 import { extensionCommandsFor } from "../state/extensions";
 import {
+  activeDatabaseOf,
   activeTab,
   connectionGroups,
   connectionKindOf,
@@ -43,6 +44,7 @@ import {
   selectNode,
   setVisibleSchemas,
   sidebarTree,
+  supportsDbSwitch,
   togglePinTable,
   visibleSchemas,
   exportDialog,
@@ -128,17 +130,17 @@ function RowMenu(props: { entry: TreeEntry }) {
     const kind = connectionKindOf(connectionId);
     const isRedis = kind === "redis";
     const isMongo = kind === "mongodb";
-    const isPostgres = kind === "postgres";
+    const canSwitchDb = supportsDbSwitch(kind);
     const defaultDb = (() => {
       const cfg = connections().find((c) => c.id === connectionId)?.config;
       return cfg?.kind === "redis" ? (cfg.database ?? 0) : 0;
     })();
-    const connExt = () => (open() && !isRedis && !isMongo ? extensionCommandsFor("connection") : []);
+    const connExt = () => (open() ? extensionCommandsFor("connection", kind) : []);
     return (
       <>
         {open() ? (
           <>
-            {isPostgres ? (
+            {canSwitchDb ? (
               <Item label="切换数据库…" onSelect={() => pgDbPicker.set(connectionId)} />
             ) : null}
             {isRedis ? (
@@ -173,7 +175,7 @@ function RowMenu(props: { entry: TreeEntry }) {
   }
   if (isPgDbSwitchNode(entry.id) && connectionId) {
     const cfg = connections().find((c) => c.id === connectionId)?.config;
-    const db = cfg?.kind === "postgres" ? (cfg.database.trim() || "postgres") : "";
+    const db = activeDatabaseOf(cfg);
     return (
       <>
         <Item label="切换数据库…" onSelect={() => pgDbPicker.set(connectionId)} />
@@ -215,7 +217,7 @@ function RowMenu(props: { entry: TreeEntry }) {
         </>
       );
     }
-    const tableExt = () => (!object.view && connectionId ? extensionCommandsFor("table") : []);
+    const tableExt = () => (!object.view && connectionId ? extensionCommandsFor("table", connectionKindOf(connectionId)) : []);
     return (
       <>
         <Item label={object.view ? "打开视图" : "打开表"} onSelect={() => openTable(entry.id, "data")} />
@@ -281,8 +283,20 @@ function RowMenu(props: { entry: TreeEntry }) {
   }
   const schema = schemaOfNode(entry.id);
   const tablesOf = schemaOfTablesNode(entry.id);
-  const schemaExt = () => (connectionId ? extensionCommandsFor("schema") : []);
+  const nodeKind = connectionKindOf(connectionId);
+  const isMongoNode = nodeKind === "mongodb";
+  const schemaExt = () => (connectionId ? extensionCommandsFor("schema", nodeKind) : []);
   if (tablesOf && connectionId) {
+    if (isMongoNode) {
+      return (
+        <>
+          <Item label="打开 MongoDB 命令终端" onSelect={() => newQueryTab(`use ${tablesOf};\nshow collections`, `MongoDB ${tablesOf}`, connectionId)} />
+          <Item label="刷新集合列表" onSelect={() => void refresh(connectionId, tablesOf)} />
+          <Separator />
+          <Item label="复制数据库名" onSelect={() => copyText(tablesOf, "数据库名")} />
+        </>
+      );
+    }
     return (
       <>
         <Item label="新建表…" onSelect={() => createTableDialog.set({ connectionId, schema: tablesOf })} />
@@ -295,6 +309,18 @@ function RowMenu(props: { entry: TreeEntry }) {
         <Separator />
         <Item label="导出模式…" onSelect={() => exportDialog.set({ connectionId, schema: tablesOf })} />
         <Item label="刷新" onSelect={() => void refresh(connectionId, tablesOf)} />
+      </>
+    );
+  }
+  if (schema && connectionId && isMongoNode) {
+    return (
+      <>
+        <Item label="打开 MongoDB 命令终端" onSelect={() => newQueryTab(`use ${schema};\nshow collections`, `MongoDB ${schema}`, connectionId)} />
+        <Item label="刷新" onSelect={() => void refresh(connectionId, schema)} />
+        <Item label="隐藏此数据库" onSelect={() => void hideSchema(connectionId, schema)} />
+        <Item label="选择显示的库…" onSelect={() => schemaPicker.set(connectionId)} />
+        <Separator />
+        <Item label="复制数据库名" onSelect={() => copyText(schema, "数据库名")} />
       </>
     );
   }
@@ -319,7 +345,7 @@ function RowMenu(props: { entry: TreeEntry }) {
           <Separator />
         </>
       ) : null}
-      <Item label="新建查询" onSelect={() => newQueryTab(undefined, undefined, connectionId)} />
+      <Item label={isMongoNode ? "打开 MongoDB 命令终端" : "新建查询"} onSelect={() => newQueryTab(undefined, undefined, connectionId)} />
       <Item label="复制名称" onSelect={() => copyText(label, "名称")} />
     </>
   );
@@ -486,15 +512,15 @@ export function Sidebar() {
                 {sessions()[connection.id]?.state === "connecting" ? (
                   <Badge tone="warning" label="连接中…" />
                 ) : null}
-                {connection.group?.trim() ? <Badge tone="neutral" class="max-w-14" label={connection.group.trim()} /> : null}
+                {connection.group?.trim() ? <Badge tone="neutral" class="max-w-12" label={connection.group.trim()} /> : null}
                 {connection.environment ? (
                   <Badge tone={ENVIRONMENT_META[connection.environment].tone} label={ENVIRONMENT_META[connection.environment].label} />
                 ) : null}
                 {connection.readOnly || (connection.config.kind === "sqlite" && connection.config.readOnly) ? (
                   <Badge tone="warning" label="只读" />
                 ) : null}
-                {connection.config.kind === "postgres" && connection.config.database.trim() ? (
-                  <Badge tone="neutral" class="max-w-20" label={connection.config.database.trim()} />
+                {supportsDbSwitch(connection.config.kind) && activeDatabaseOf(connection.config) ? (
+                  <Badge tone="neutral" class="max-w-16" label={activeDatabaseOf(connection.config)} />
                 ) : null}
                 <Dot
                   tone={
@@ -615,6 +641,21 @@ export function Sidebar() {
               </BaseButton>
             );
           })}
+        </View>
+      ) : null}
+      {envFilter() !== "all" || groupFilter() !== "all" ? (
+        <View class="flex-row items-center justify-between mx-2 mb-1.5 px-2 h-6 rounded bg-signal/10 border border-signal/25">
+          <Text class="text-ui-xs text-signal line-clamp-1">{`已筛选连接 (${sidebarTree().length}/${connections().length})`}</Text>
+          <BaseButton
+            accessibilityLabel="清除连接筛选"
+            class="px-1.5 h-4 justify-center rounded hover:bg-signal/15"
+            onPress={() => {
+              envFilter.set("all");
+              groupFilter.set("all");
+            }}
+          >
+            <Text class="text-ui-xs font-medium text-signal">重置</Text>
+          </BaseButton>
         </View>
       ) : null}
       {visiblePinned().length > 0 ? (

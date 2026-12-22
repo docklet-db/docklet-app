@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { ColumnInfo } from "../types/database";
-import { type Catalog, completions, joinConditionAt, qualifierAt, referencedTables, resolveDefinitionTarget } from "./complete";
+import { type Catalog, completions, joinConditionAt, qualifierAt, referencedTables, resolveDefinitionTarget, twoPartQualifierAt } from "./complete";
 
 const column = (name: string, dataType: string, primaryKey = false): ColumnInfo => ({
   name,
@@ -286,4 +286,12 @@ test("resolveDefinitionTarget and completions handle quoted spaces, CJK, CTE sha
   expect(completions(q5, q5.length, cat).some((c) => c.label === "Order Details")).toBe(true);
   const q6 = 'SELECT "sub". FROM (SELECT id FROM users) "sub"';
   expect(completions(q6, q6.indexOf('"sub".') + 6, cat).some((c) => c.label === "id")).toBe(true);
+
+  // T-SQL `SELECT TOP N` inside CTE infers CTE columns accurately, and 3-part `schema.table.` completes columns
+  const q7 = "WITH top_emp AS (SELECT TOP 10 EMPLOYEE_ID, LAST_NAME FROM hr.employees) SELECT t. FROM top_emp t";
+  expect(labels(q7, q7.indexOf("t.") + 2, catalog)).toEqual(["EMPLOYEE_ID", "LAST_NAME"]);
+
+  const q8 = "SELECT sales.orders.";
+  expect(twoPartQualifierAt(q8, q8.length)).toEqual({ schema: "SALES", table: "ORDERS" });
+  expect(labels(q8, q8.length, catalog)).toEqual(["ORDER_ID", "EMPLOYEE_ID", "TOTAL"]);
 });

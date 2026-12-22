@@ -2,8 +2,9 @@
 // Document browsing (JSON filter/sort/paging), full Extended JSON viewer/editor
 // with lossless canonical `_id` replacement/deletion, multi-select batch delete,
 // Aggregation pipeline runner, Index manager, and Server Status modal.
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { AlertDialog, Button as BaseButton, Editor, ResizablePanel, ResizablePanelGroup, type EditorRef } from "nsh/base";
+import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { AlertDialog, Button as BaseButton, DataTable, Editor, ResizablePanel, ResizablePanelGroup, type EditorRef } from "nsh/base";
+import { Menu } from "nsh/desktop";
 import {
   buildAggregateCmd,
   buildCountCmd,
@@ -14,7 +15,9 @@ import {
   buildIndexesCmd,
   buildInsertCmd,
   buildReplaceCmd,
+  flattenMongoDocsForTable,
   formatJsonText,
+  formatMongoDocsExport,
   isMutatingMongoCommand,
   parseJsonArrayInput,
   parseJsonObjectInput,
@@ -22,20 +25,24 @@ import {
   parseMongoDocumentRows,
   parseMongoIndexes,
   parseMongoServerInfo,
+  stripTopLevelId,
   type MongoDocumentRow,
   type MongoIndexRow,
   type MongoServerInfoRow,
 } from "../mongo/commands";
-import { appearance } from "../state/appearance";
+import { appearance, gridFontFamily, gridFontSize, gridRowHeight, gridStripe } from "../state/appearance";
+import { highlightJson } from "../sql/jsonHighlight";
 import { copyText } from "../state/commands";
 import { errorText, execute, openNativeId } from "../state/live";
-import { connectionOf, isReadOnlyConnection, newQueryTab, status, tabs } from "../state/store";
+import { files } from "../state/native";
+import { activeTabId, connectionOf, hasOpenModal, isReadOnlyConnection, newQueryTab, status, tabs, updateTab } from "../state/store";
 import { Button, IconButton } from "../ui/Button";
 import { CheckField, Row, Segmented, TextField } from "../ui/form";
 import { Icon } from "../ui/Icon";
-import { Badge, Empty, Notice, Panel, ToolbarSeparator } from "../ui/surface";
+import { Badge, Empty, GRID_CLASSES, Notice, Panel, ToolbarSeparator } from "../ui/surface";
 
 type MongoSubMode = "documents" | "aggregate" | "indexes";
+type MongoDocLayout = "cards" | "table";
 
 const PAGE_SIZE = 50;
 
@@ -115,10 +122,11 @@ function NewDocumentModal(props: {
   db: string;
   collection: string;
   isProd: boolean;
+  initialJson?: string;
   onInsert: (doc: Record<string, unknown>) => Promise<void>;
   onClose: () => void;
 }) {
-  const draft = signal("{\n  \n}");
+  const draft = signal(props.initialJson ?? "{\n  \n}");
   const saving = signal(false);
   const errText = signal<string | null>(null);
   let editorRef: EditorRef | undefined;
@@ -195,6 +203,7 @@ function NewDocumentModal(props: {
             lineNumbers
             softWrap
             defaultValue={draft()}
+            decorations={highlightJson(draft())}
             ref={(r) => {
               editorRef = r;
             }}
@@ -220,7 +229,9 @@ export function MongoBrowser(props: { tabId: string }) {
   const isProd = computed(() => connection()?.environment === "prod");
 
   const subMode = signal<MongoSubMode>("documents");
+  const docLayout = signal<MongoDocLayout>("cards");
   const filterText = signal("{}");
+  const projectionText = signal("");
   const sortText = signal('{"_id": -1}');
   const pageIndex = signal(0);
   const docs = signal<MongoDocumentRow[]>([]);
@@ -240,7 +251,43 @@ export function MongoBrowser(props: { tabId: string }) {
   const multiSelect = signal(false);
   const checkedFilters = signal<string[]>([]);
   const newDocOpen = signal(false);
+  const newDocInitial = signal<string | undefined>(undefined);
   const serverInfoOpen = signal(false);
+
+  const setDirty = (dirty: boolean) => {
+    if (editDirty() !== dirty) {
+      editDirty.set(dirty);
+      updateTab(props.tabId, { mongoDirty: dirty });
+    }
+  };
+
+  async function confirmDiscardDirtyEdit(actionName: string): Promise<boolean> {
+    if (!editDirty()) return true;
+    const { action } = await AlertDialog.show({
+      title: "当前文档有未保存的修改",
+      description: `${actionName}会丢弃右侧 JSON 编辑器中尚未保存的修改，是否继续？`,
+      actions: [
+        { id: "stay", label: "继续编辑", role: "cancel" },
+        { id: "discard", label: `放弃修改并${actionName}`, role: "destructive" },
+      ],
+      closeOnEscape: true,
+    });
+    return action === "discard";
+  }
+
+  const flattenedTable = computed(() => flattenMongoDocsForTable(docs()));
+  const tableGridColumns = computed(() => {
+    const cols = flattenedTable().columns;
+    return [
+      { key: "__idx", title: "#", width: 44, minWidth: 40, resizable: false, fixed: "left" as const, align: "end" as const, cellClass: GRID_CLASSES.rowHeader },
+      ...cols.map((name, idx) => ({
+        key: `c_${idx}`,
+        title: name,
+        width: name === "_id" ? 190 : Math.min(260, Math.max(100, name.length * 9 + 40)),
+        minWidth: 72,
+      })),
+    ];
+  });
 
   // Aggregation state
   const aggText = signal('[\n  { "$match": {} },\n  { "$limit": 20 }\n]');
@@ -262,12 +309,13 @@ export function MongoBrowser(props: { tabId: string }) {
   function syncEditorToSelection(doc: MongoDocumentRow | null) {
     const next = doc ? doc.prettyJson : "";
     editDraft.set(next);
-    editDirty.set(false);
+    setDirty(false);
     editError.set(null);
     docEditorRef?.setValue(next);
   }
 
-  async function loadDocuments(resetPage = false) {
+  async function loadDocuments(resetPage = false, skipDirtyCheck = false) {
+    if (!skipDirtyCheck && !(await confirmDiscardDirtyEdit("重新加载文档"))) return;
     const cid = connectionId();
     const db = dbName();
     const coll = collName();
@@ -287,6 +335,11 @@ export function MongoBrowser(props: { tabId: string }) {
       loadError.set(parsedSort.error);
       return;
     }
+    const parsedProj = parseJsonObjectInput(projectionText(), "投影字段");
+    if (!parsedProj.ok) {
+      loadError.set(parsedProj.error);
+      return;
+    }
 
     const nextPage = resetPage ? 0 : pageIndex();
     if (resetPage) pageIndex.set(0);
@@ -300,6 +353,7 @@ export function MongoBrowser(props: { tabId: string }) {
         collection: coll,
         filter: parsedFilter.value,
         sort: parsedSort.value,
+        projection: parsedProj.value,
         skip: nextPage * PAGE_SIZE,
         limit: PAGE_SIZE,
       });
@@ -345,11 +399,26 @@ export function MongoBrowser(props: { tabId: string }) {
     const coll = collName();
     if (!loadedOnce && cid && coll && openNativeId(cid)) {
       loadedOnce = true;
-      void loadDocuments(true);
+      void loadDocuments(true, true);
     }
   });
 
-  function selectDocument(idx: number) {
+  // Bind ⌘S to save the active document draft when this MongoDB tab is focused.
+  effect(() => {
+    if (activeTabId() !== props.tabId || subMode() !== "documents" || hasOpenModal()) return;
+    return keymap.bind(
+      {
+        "mod+s": () => {
+          if (editDirty() && !readOnly() && !savingEdit()) void saveEditedDocument();
+        },
+      },
+      { when: "always" },
+    );
+  });
+
+  async function selectDocument(idx: number) {
+    if (idx === selectedIdx()) return;
+    if (!(await confirmDiscardDirtyEdit("切换文档"))) return;
     selectedIdx.set(idx);
     syncEditorToSelection(docs()[idx] ?? null);
   }
@@ -396,8 +465,9 @@ export function MongoBrowser(props: { tabId: string }) {
     try {
       const cmd = buildReplaceCmd(dbName(), collName(), doc.idFilter, parsed.value);
       await execute(cid, cmd, { maxRows: 1, allowMutation: true });
+      setDirty(false);
       status.set(`已保存文档 ${doc.idPreview}`);
-      await loadDocuments(false);
+      await loadDocuments(false, true);
     } catch (err) {
       editError.set(errorText(err));
     } finally {
@@ -424,7 +494,8 @@ export function MongoBrowser(props: { tabId: string }) {
         allowMutation: true,
       });
       status.set(`已删除文档 ${doc.idPreview}`);
-      await loadDocuments(false);
+      setDirty(false);
+      await loadDocuments(false, true);
     } catch (err) {
       loadError.set(errorText(err));
     }
@@ -456,10 +527,11 @@ export function MongoBrowser(props: { tabId: string }) {
       checkedFilters.set([]);
       multiSelect.set(false);
       status.set(`已批量删除 ${deleted} 条文档`);
-      await loadDocuments(false);
+      setDirty(false);
+      await loadDocuments(false, true);
     } catch (err) {
       loadError.set(`已删除 ${deleted} 条，后续失败：${errorText(err)}`);
-      await loadDocuments(false);
+      await loadDocuments(false, true);
     }
   }
 
@@ -471,7 +543,31 @@ export function MongoBrowser(props: { tabId: string }) {
       allowMutation: true,
     });
     status.set(`已在「${dbName()}.${collName()}」中写入 1 条新文档`);
-    await loadDocuments(true);
+    await loadDocuments(true, true);
+  }
+
+  async function exportCurrentDocs(format: "jsonl" | "json" | "csv" | "xlsx") {
+    const list = docs();
+    if (!list.length) return;
+    const baseName = `${dbName()}_${collName()}`;
+    try {
+      if (format === "jsonl" || format === "json") {
+        const content = formatMongoDocsExport(list, format);
+        const saved = await files.saveText(
+          `${baseName}.${format}`,
+          format === "jsonl" ? "JSON Lines 文件" : "JSON 文件",
+          format,
+          content,
+        );
+        if (saved) status.set(`已导出 ${list.length} 条文档到「${saved.name}」`);
+      } else {
+        const flat = flattenedTable();
+        const saved = await files.exportRows(format, baseName, { columns: flat.columns, rows: flat.matrix });
+        if (saved) status.set(`已导出 ${list.length} 条文档到「${saved.name}」`);
+      }
+    } catch (err) {
+      loadError.set(`导出失败：${errorText(err)}`);
+    }
   }
 
   async function runAggregation() {
@@ -628,6 +724,40 @@ export function MongoBrowser(props: { tabId: string }) {
         />
         <View class="flex-1 min-w-2" />
         <View class="flex-row items-center gap-1 shrink-0">
+          {subMode() === "documents" ? (
+            <>
+              <Segmented<MongoDocLayout>
+                label="文档展示布局"
+                bareLabels
+                inline
+                size="sm"
+                value={docLayout()}
+                options={[
+                  { value: "cards", label: "卡片" },
+                  { value: "table", label: "表格" },
+                ]}
+                onChange={(m) => docLayout.set(m)}
+              />
+              {docs().length > 0 ? (
+                <Button
+                  label="导出"
+                  accessibilityLabel="导出当前文档"
+                  icon="download"
+                  variant="ghost"
+                  size="sm"
+                  onPress={() =>
+                    void Menu.popup([
+                      { label: `导出本页为 JSON Lines (.jsonl，${docs().length} 条)…`, onSelect: () => void exportCurrentDocs("jsonl") },
+                      { label: `导出本页为 JSON 数组 (.json，${docs().length} 条)…`, onSelect: () => void exportCurrentDocs("json") },
+                      { type: "separator" },
+                      { label: `导出本页为 CSV 表格 (.csv)…`, onSelect: () => void exportCurrentDocs("csv") },
+                      { label: `导出本页为 Excel 表格 (.xlsx)…`, onSelect: () => void exportCurrentDocs("xlsx") },
+                    ])
+                  }
+                />
+              ) : null}
+            </>
+          ) : null}
           {subMode() === "documents" && !readOnly() ? (
             <>
               <Button
@@ -635,7 +765,10 @@ export function MongoBrowser(props: { tabId: string }) {
                 icon="plus"
                 variant="primary"
                 size="sm"
-                onPress={() => newDocOpen.set(true)}
+                onPress={() => {
+                  newDocInitial.set(undefined);
+                  newDocOpen.set(true);
+                }}
               />
               <Button
                 label={multiSelect() ? "退出多选" : "批量删除"}
@@ -669,10 +802,10 @@ export function MongoBrowser(props: { tabId: string }) {
 
       {subMode() === "documents" ? (
         <View class="flex-1 min-h-0">
-          {/* Filter + Sort bar */}
+          {/* Filter + Projection + Sort bar */}
           <View class="flex-row items-center gap-1.5 px-3 py-1.5 border-b border-border/70 bg-background min-w-0">
             <Text class="text-ui-xs text-muted-foreground shrink-0">筛选</Text>
-            <View class="flex-1 min-w-36">
+            <View class="flex-1 min-w-32">
               <TextField
                 label="文档筛选条件 JSON"
                 mono
@@ -682,8 +815,19 @@ export function MongoBrowser(props: { tabId: string }) {
                 onSubmit={() => void loadDocuments(true)}
               />
             </View>
+            <Text class="text-ui-xs text-muted-foreground shrink-0">投影</Text>
+            <View class="w-36 shrink-0">
+              <TextField
+                label="文档投影字段 JSON"
+                mono
+                value={projectionText()}
+                placeholder="可选，如 {name:1}"
+                onChange={(v) => projectionText.set(v)}
+                onSubmit={() => void loadDocuments(true)}
+              />
+            </View>
             <Text class="text-ui-xs text-muted-foreground shrink-0">排序</Text>
-            <View class="w-40 shrink-0">
+            <View class="w-36 shrink-0">
               <TextField
                 label="文档排序条件 JSON"
                 mono
@@ -700,6 +844,7 @@ export function MongoBrowser(props: { tabId: string }) {
               size="sm"
               onPress={() => {
                 filterText.set("{}");
+                projectionText.set("");
                 sortText.set('{"_id": -1}');
                 void loadDocuments(true);
               }}
@@ -741,47 +886,70 @@ export function MongoBrowser(props: { tabId: string }) {
             />
           ) : (
             <ResizablePanelGroup class="flex-1 min-h-0" axis="horizontal" handleClass="w-px bg-border hover:bg-signal/60 active:bg-signal transition-colors duration-100">
-              {/* Left: Document List */}
-              <ResizablePanel size={380} minSize={240} maxSize={620}>
+              {/* Left: Document Cards or Flattened Table */}
+              <ResizablePanel size={docLayout() === "table" ? 540 : 380} minSize={240} maxSize={860}>
                 <View class="flex-1 min-h-0">
-                  <Scroll class="flex-1">
-                    <View class="p-1.5 gap-1">
-                      {docs().map((doc, idx) => {
-                        const active = () => selectedIdx() === idx;
-                        const checked = () => Boolean(doc.idFilter && checkedFilters().includes(doc.idFilter));
-                        return (
-                          <View
-                            class={`flex-row items-start gap-1.5 px-2.5 py-2 rounded-(--radius) border transition-colors duration-100 ${
-                              active()
-                                ? "bg-signal/10 border-signal/50"
-                                : "bg-background border-border/50 hover:bg-accent/50"
-                            }`}
-                          >
-                            {multiSelect() && !readOnly() && doc.idFilter ? (
-                              <View class="pt-0.5 shrink-0">
-                                <CheckField
-                                  label={`选择文档 ${doc.idPreview}`}
-                                  checked={checked()}
-                                  onChange={() => toggleChecked(doc.idFilter)}
-                                />
-                              </View>
-                            ) : null}
-                            <BaseButton
-                              class="flex-1 min-w-0 gap-1"
-                              accessibilityLabel={`文档 ${doc.idPreview}`}
-                              onPress={() => selectDocument(idx)}
+                  {docLayout() === "table" ? (
+                    <DataTable
+                      class="flex-1 bg-background"
+                      accessibilityLabel="MongoDB 文档表格视图"
+                      fontFamily={gridFontFamily()}
+                      fontSize={gridFontSize()}
+                      rowHeight={gridRowHeight()}
+                      headerHeight={gridRowHeight()}
+                      rowHeader={false}
+                      stripe={gridStripe()}
+                      resizableColumns
+                      classes={GRID_CLASSES}
+                      columns={tableGridColumns()}
+                      data={flattenedTable().rows}
+                      selection={{ row: selectedIdx(), column: 1 }}
+                      onSelectionChange={({ selection }) => {
+                        if (selection?.row != null && selection.row >= 0 && selection.row < docs().length) {
+                          void selectDocument(selection.row);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <Scroll class="flex-1">
+                      <View class="p-1.5 gap-1">
+                        {docs().map((doc, idx) => {
+                          const active = () => selectedIdx() === idx;
+                          const checked = () => Boolean(doc.idFilter && checkedFilters().includes(doc.idFilter));
+                          return (
+                            <View
+                              class={`flex-row items-start gap-1.5 px-2.5 py-2 rounded-(--radius) border transition-colors duration-100 ${
+                                active()
+                                  ? "bg-signal/10 border-signal/50"
+                                  : "bg-background border-border/50 hover:bg-accent/50"
+                              }`}
                             >
-                              <View class="flex-row items-center justify-between gap-2">
-                                <Text class="text-ui-xs font-mono font-semibold text-signal line-clamp-1">{doc.idPreview}</Text>
-                                <Text class="text-ui-xs text-muted-foreground shrink-0">{`${doc.fields} 字段`}</Text>
-                              </View>
-                              <Text class="text-ui-xs font-mono text-muted-foreground line-clamp-2">{doc.summary}</Text>
-                            </BaseButton>
-                          </View>
-                        );
-                      })}
-                    </View>
-                  </Scroll>
+                              {multiSelect() && !readOnly() && doc.idFilter ? (
+                                <View class="pt-0.5 shrink-0">
+                                  <CheckField
+                                    label={`选择文档 ${doc.idPreview}`}
+                                    checked={checked()}
+                                    onChange={() => toggleChecked(doc.idFilter)}
+                                  />
+                                </View>
+                              ) : null}
+                              <BaseButton
+                                class="flex-1 min-w-0 gap-1"
+                                accessibilityLabel={`文档 ${doc.idPreview}`}
+                                onPress={() => void selectDocument(idx)}
+                              >
+                                <View class="flex-row items-center justify-between gap-2">
+                                  <Text class="text-ui-xs font-mono font-semibold text-signal line-clamp-1">{doc.idPreview}</Text>
+                                  <Text class="text-ui-xs text-muted-foreground shrink-0">{`${doc.fields} 字段`}</Text>
+                                </View>
+                                <Text class="text-ui-xs font-mono text-muted-foreground line-clamp-2">{doc.summary}</Text>
+                              </BaseButton>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    </Scroll>
+                  )}
                   {/* Pager footer */}
                   <View class="flex-row items-center justify-between px-3 h-8 border-t border-border bg-muted/40">
                     <Text class="text-ui-xs text-muted-foreground">{pageRangeText()}</Text>
@@ -791,9 +959,10 @@ export function MongoBrowser(props: { tabId: string }) {
                         variant="ghost"
                         size="sm"
                         disabled={pageIndex() === 0 || loading()}
-                        onPress={() => {
+                        onPress={async () => {
+                          if (!(await confirmDiscardDirtyEdit("翻到上一页"))) return;
                           pageIndex.set(Math.max(0, pageIndex() - 1));
-                          void loadDocuments(false);
+                          void loadDocuments(false, true);
                         }}
                       />
                       <Button
@@ -801,9 +970,10 @@ export function MongoBrowser(props: { tabId: string }) {
                         variant="ghost"
                         size="sm"
                         disabled={!hasMore() || loading()}
-                        onPress={() => {
+                        onPress={async () => {
+                          if (!(await confirmDiscardDirtyEdit("翻到下一页"))) return;
                           pageIndex.set(pageIndex() + 1);
-                          void loadDocuments(false);
+                          void loadDocuments(false, true);
                         }}
                       />
                     </View>
@@ -828,11 +998,22 @@ export function MongoBrowser(props: { tabId: string }) {
                       />
                       {!readOnly() ? (
                         <>
+                          <Button
+                            label="复制为新文档"
+                            variant="ghost"
+                            size="sm"
+                            hint="移除 _id 后在新增文档窗口中打开，方便快速克隆"
+                            onPress={() => {
+                              newDocInitial.set(stripTopLevelId(editDraft()));
+                              newDocOpen.set(true);
+                            }}
+                          />
                           <Button label="格式化" variant="ghost" size="sm" onPress={formatCurrentDraft} />
                           <Button
                             label={savingEdit() ? "保存中…" : "保存修改"}
                             variant="primary"
                             size="sm"
+                            keys="mod+s"
                             loading={savingEdit()}
                             disabled={!editDirty()}
                             onPress={() => void saveEditedDocument()}
@@ -862,12 +1043,13 @@ export function MongoBrowser(props: { tabId: string }) {
                       lineNumbers
                       softWrap
                       defaultValue={editDraft()}
+                      decorations={highlightJson(editDraft())}
                       ref={(r) => {
                         docEditorRef = r;
                       }}
                       onChange={({ value }) => {
                         editDraft.set(value);
-                        editDirty.set(value !== (selectedDoc()?.prettyJson ?? ""));
+                        setDirty(value !== (selectedDoc()?.prettyJson ?? ""));
                         if (editError()) editError.set(null);
                       }}
                     />
@@ -927,6 +1109,7 @@ export function MongoBrowser(props: { tabId: string }) {
                   lineNumbers
                   softWrap
                   defaultValue={aggText()}
+                  decorations={highlightJson(aggText())}
                   ref={(r) => {
                     aggEditorRef = r;
                   }}
@@ -1014,8 +1197,12 @@ export function MongoBrowser(props: { tabId: string }) {
           db={dbName()}
           collection={collName()}
           isProd={isProd()}
+          initialJson={newDocInitial()}
           onInsert={insertNewDocument}
-          onClose={() => newDocOpen.set(false)}
+          onClose={() => {
+            newDocOpen.set(false);
+            newDocInitial.set(undefined);
+          }}
         />
       ) : null}
       {serverInfoOpen() && connectionId() ? (

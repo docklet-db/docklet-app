@@ -145,9 +145,12 @@ function makeVirtualCol(name: string, dataType: string): ColumnInfo {
   return { name, dataType, nullable: true, defaultValue: null, primaryKey: false };
 }
 
-/** Infers output columns from a `SELECT ... FROM ...` body (used for CTEs and subqueries). */
+/** Infers output columns from a `SELECT ... FROM ...` body (used for CTEs and subqueries, supporting T-SQL `TOP`). */
 function inferSelectColumns(body: string, catalog: Catalog, priorCtes: Map<string, VirtualSource>): ColumnInfo[] {
-  const selMatch = /^\s*SELECT\b(?:\s+DISTINCT|\s+ALL)?\s+/i.exec(body);
+  const selMatch =
+    /^\s*SELECT\b(?:\s+DISTINCT|\s+ALL)?(?:\s+TOP\s*(?:\(\s*\d+\s*\)|\d+)(?:\s+PERCENT)?(?:\s+WITH\s+TIES)?)?\s+/i.exec(
+      body,
+    );
   if (!selMatch) return [];
   // Scan from after SELECT to the first depth-0 FROM (or end of body).
   let depth = 0;
@@ -391,6 +394,13 @@ export function qualifierAt(sql: string, offset: number): string | null {
   return dotted ? unquote(dotted[1]).toUpperCase() : null;
 }
 
+/** The `SCHEMA.TABLE.` 3-part prefix before the word at the caret, upper case, else null. */
+export function twoPartQualifierAt(sql: string, offset: number): { schema: string; table: string } | null {
+  const clamped = Math.max(0, Math.min(sql.length, offset));
+  const match = new RegExp(`(${IDENT})\\.(${IDENT})\\.[\\w$#"\`[]*$`).exec(blank(sql).slice(0, clamped));
+  return match ? { schema: unquote(match[1]).toUpperCase(), table: unquote(match[2]).toUpperCase() } : null;
+}
+
 /** Whether the caret follows `JOIN t [alias] ON`: its condition may come from a foreign key. */
 export function joinConditionAt(sql: string, offset: number): boolean {
   const clamped = Math.max(0, Math.min(sql.length, offset));
@@ -561,6 +571,13 @@ export function completions(whole: string, at: number, catalog: Catalog): Comple
   const subqueries = extractSubqueries(blanked, catalog, ctes);
   const activeCtes = referencedCtes(blanked, ctes);
   const refs = referencedTables(sql, catalog);
+
+  // 3-part `schema.table.` column completion (e.g. `SELECT hr.employees.`)
+  const twoPartDotted = new RegExp(`(${IDENT})\\.(${IDENT})\\.$`).exec(head);
+  if (twoPartDotted) {
+    const tbl = findTable(`${twoPartDotted[1]}.${twoPartDotted[2]}`, catalog);
+    if (tbl) return columnItems(catalog, tbl, `${unquote(twoPartDotted[1])}.${unquote(twoPartDotted[2])}`);
+  }
 
   const dotted = new RegExp(`(${IDENT})\\.$`).exec(head);
   if (dotted) {

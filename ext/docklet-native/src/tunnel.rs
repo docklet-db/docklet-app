@@ -69,6 +69,20 @@ pub fn detach(id: &ConnectionId) {
     map.remove(id);
 }
 
+/// Verifies that any attached `ssh` / `cloudflared` tunnel process for `id` is still running.
+pub fn check_alive(id: &ConnectionId) -> Result<(), DatabaseError> {
+    let mut map = TUNNELS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(active) = map.get_mut(id)
+        && let Ok(Some(status)) = active.child.try_wait()
+    {
+        map.remove(id);
+        return Err(DatabaseError::ConnectionFailed {
+            message: format!("网络隧道进程已断开（{status}），请断开连接后重新连接"),
+        });
+    }
+    Ok(())
+}
+
 pub fn rewrite_config(config: &ConnectionConfig, local_port: u16) -> Option<(String, u16, ConnectionConfig)> {
     match config {
         ConnectionConfig::Postgres { host, port, database, user, ssl_mode } => Some((

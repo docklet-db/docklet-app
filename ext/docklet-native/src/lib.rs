@@ -230,51 +230,95 @@ impl Database {
     }
 
     pub async fn list_schemas(connection: String) -> Result<String, String> {
-        off_thread(move || reply(REGISTRY.list_schemas(&ConnectionId(connection)))).await
+        off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
+            reply(REGISTRY.list_schemas(&id))
+        })
+        .await
     }
 
     pub async fn list_tables(connection: String, schema: String) -> Result<String, String> {
-        off_thread(move || reply(REGISTRY.list_tables(&ConnectionId(connection), &schema))).await
+        off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
+            reply(REGISTRY.list_tables(&id, &schema))
+        })
+        .await
     }
 
     pub async fn list_views(connection: String, schema: String) -> Result<String, String> {
-        off_thread(move || reply(REGISTRY.list_views(&ConnectionId(connection), &schema))).await
+        off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
+            reply(REGISTRY.list_views(&id, &schema))
+        })
+        .await
     }
 
     pub async fn describe_table(connection: String, schema: String, table: String) -> Result<String, String> {
-        off_thread(move || reply(REGISTRY.describe_table(&ConnectionId(connection), &schema, &table))).await
+        off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
+            reply(REGISTRY.describe_table(&id, &schema, &table))
+        })
+        .await
     }
 
     pub async fn describe_details(connection: String, schema: String, table: String) -> Result<String, String> {
-        off_thread(move || reply(REGISTRY.describe_details(&ConnectionId(connection), &schema, &table))).await
+        off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
+            reply(REGISTRY.describe_details(&id, &schema, &table))
+        })
+        .await
     }
 
     pub async fn object_ddl(connection: String, schema: String, name: String) -> Result<String, String> {
-        off_thread(move || reply(REGISTRY.object_ddl(&ConnectionId(connection), &schema, &name))).await
+        off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
+            reply(REGISTRY.object_ddl(&id, &schema, &name))
+        })
+        .await
     }
 
     pub async fn list_objects(connection: String, schema: String) -> Result<String, String> {
-        off_thread(move || reply(REGISTRY.list_objects(&ConnectionId(connection), &schema))).await
+        off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
+            reply(REGISTRY.list_objects(&id, &schema))
+        })
+        .await
     }
 
     pub async fn export_ddl(connection: String, schema: String, kind: String, name: String) -> Result<String, String> {
-        off_thread(move || reply(REGISTRY.export_ddl(&ConnectionId(connection), &schema, &kind, &name))).await
+        off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
+            reply(REGISTRY.export_ddl(&id, &schema, &kind, &name))
+        })
+        .await
     }
 
     pub async fn execute_query(connection: String, request: String) -> Result<String, String> {
         off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
             let request: QueryRequest = parse("query request", &request)?;
-            reply(REGISTRY.execute_query(&ConnectionId(connection), request))
+            reply(REGISTRY.execute_query(&id, request))
         })
         .await
     }
 
     pub async fn execute_paged(connection: String, request: String, first_rows: u32) -> Result<String, String> {
         off_thread(move || {
+            let id = ConnectionId(connection);
+            tunnel::check_alive(&id).map_err(error_json)?;
             let request: QueryRequest = parse("query request", &request)?;
             reply(
                 REGISTRY
-                    .execute_query(&ConnectionId(connection), request)
+                    .execute_query(&id, request)
                     .map(|result| results::page(result, first_rows as usize)),
             )
         })

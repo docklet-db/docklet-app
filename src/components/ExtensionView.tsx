@@ -310,6 +310,23 @@ function ExtensionRunnerBody(props: { invocation: ExtensionInvocation; onDone?: 
               );
             } else if (kind === "redis") {
               sessionsRes = await runRead("@DB 0 CLIENT LIST");
+            } else if (kind === "mongodb") {
+              try {
+                sessionsRes = await runRead('{"currentOp": true}');
+              } catch (firstErr) {
+                const msg = errorText(firstErr);
+                if (!/admin/i.test(msg)) throw firstErr;
+                const connCfg = connections().find((c) => c.id === connectionId)?.config;
+                const restoreDb = connCfg?.kind === "mongodb" ? connCfg.database?.trim() : "";
+                await runRead("use admin");
+                try {
+                  sessionsRes = await runRead('{"currentOp": true}');
+                } finally {
+                  if (restoreDb && restoreDb !== "admin") {
+                    await runRead(`use ${restoreDb}`).catch(() => null);
+                  }
+                }
+              }
             }
           } catch (err) {
             snapError = errorText(err);

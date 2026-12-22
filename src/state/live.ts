@@ -55,11 +55,14 @@ export const tableColumnCache = signal<Record<string, Loaded<ColumnInfo[]>>>({})
 export const redisKeyspaces = signal<Record<string, Loaded<RedisDbStat[]>>>({});
 /** Bumped when a Redis connection is manually refreshed so open RedisBrowser tabs re-scan. */
 export const redisRefreshRevision = signal(0);
-/** Accessible PostgreSQL databases on the server, by connection id. */
+/** Accessible server databases on PostgreSQL / SQL Server / MySQL connections, by connection id. */
 export const pgDatabases = signal<Record<string, Loaded<string[]>>>({});
 
 export const PG_LIST_DATABASES_SQL =
   "SELECT datname FROM pg_database WHERE datistemplate = false AND datallowconn = true AND has_database_privilege(datname, 'CONNECT') ORDER BY datname";
+
+export const MSSQL_LIST_DATABASES_SQL =
+  "SELECT name FROM sys.databases WHERE state = 0 AND HAS_DBACCESS(name) = 1 ORDER BY name";
 
 
 export function errorText(error: unknown): string {
@@ -198,22 +201,34 @@ export async function closeSession(connectionId: string) {
   if (nativeId) await native.disconnect(nativeId).catch(() => null);
 }
 
-/** Reads the list of connectable databases on a PostgreSQL server. */
-export async function loadPostgresDatabases(connectionId: string, force = false): Promise<string[]> {
+/** Reads the list of connectable databases on a PostgreSQL, SQL Server, or MySQL server. */
+export async function loadServerDatabases(
+  connectionId: string,
+  kind: DatabaseKind = "postgres",
+  force = false,
+): Promise<string[]> {
   const nativeId = openNativeId(connectionId);
   if (!nativeId) return [];
   const current = pgDatabases()[connectionId];
   if (!force && current?.state === "ready") return current.value;
   put(pgDatabases, connectionId, { state: "loading" });
   try {
-    const result = await execute(connectionId, PG_LIST_DATABASES_SQL, { maxRows: 500 });
-    if (openNativeId(connectionId) !== nativeId) return [];
-    const names = result.rows
-      .map((row) => {
-        const cell = row[0];
-        return cell && cell.type === "text" ? cell.value : "";
-      })
-      .filter(Boolean);
+    let names: string[];
+    if (kind === "mysql") {
+      const schemas = await native.listSchemas(nativeId);
+      if (openNativeId(connectionId) !== nativeId) return [];
+      names = schemas.map((s) => s.name).filter(Boolean).sort((a, b) => a.localeCompare(b));
+    } else {
+      const sql = kind === "mssql" ? MSSQL_LIST_DATABASES_SQL : PG_LIST_DATABASES_SQL;
+      const result = await execute(connectionId, sql, { maxRows: 500 });
+      if (openNativeId(connectionId) !== nativeId) return [];
+      names = result.rows
+        .map((row) => {
+          const cell = row[0];
+          return cell && cell.type === "text" ? cell.value : "";
+        })
+        .filter(Boolean);
+    }
     put(pgDatabases, connectionId, { state: "ready", value: names });
     return names;
   } catch (error) {
@@ -221,6 +236,10 @@ export async function loadPostgresDatabases(connectionId: string, force = false)
     put(pgDatabases, connectionId, { state: "error", message: errorText(error) });
     return [];
   }
+}
+
+export function loadPostgresDatabases(connectionId: string, force = false): Promise<string[]> {
+  return loadServerDatabases(connectionId, "postgres", force);
 }
 
 export async function loadRedisKeyspace(connectionId: string, force = false): Promise<RedisDbStat[]> {

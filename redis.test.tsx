@@ -560,6 +560,7 @@ test("Redis polish & Cloudflare Access tunnel: command paste, collection full-va
 
   // 1. Configure Cloudflare Access TCP tunnel by pasting the full `cloudflared access tcp` command.
   await app.press("新建连接");
+  await app.press("网络隧道");
   await app.press("网络隧道类型：Cloudflare Access");
   await app.type("Cloudflare Access 域名", "cloudflared access tcp --hostname redis.example.com --url localhost:6379");
   await app.press("保存");
@@ -599,4 +600,46 @@ test("Redis polish & Cloudflare Access tunnel: command paste, collection full-va
   await app.press("确认写入");
   expect(log.some((c) => c === '@DB 0 EXPIRE "user:1" 1800')).toBe(true);
   expect(log.some((c) => c === '@DB 0 EXPIRE "user:2" 1800')).toBe(true);
+});
+
+test("Redis exact-key O(1) @INSPECT fallback finds literal key even when initial SCAN batch misses it", async () => {
+  const log: string[] = [];
+  const stubs = redisStubs({
+    initialConnections: [{ id: "r-exact", name: "Big Redis", config: { kind: "redis", host: "127.0.0.1", port: 6379, database: 0 } }],
+    log,
+  }) as Record<string, (...args: any[]) => unknown>;
+  const origExec = stubs["Database.executeQuery"];
+  stubs["Database.executeQuery"] = (conn: string, json: string) => {
+    const req = JSON.parse(json) as { queryId: string; sql: string };
+    // Simulate a multi-million-key Redis instance where the first bounded @SCAN window returns 0 matches for `user:2`.
+    if (req.sql.trim().startsWith("@SCAN ") && req.sql.includes('"user:2"')) {
+      log.push(req.sql);
+      return JSON.stringify({
+        queryId: req.queryId,
+        columns: [
+          { name: "cursor", dataType: "TEXT" },
+          { name: "key", dataType: "TEXT" },
+          { name: "key_type", dataType: "TEXT" },
+          { name: "pttl", dataType: "INT" },
+        ],
+        rows: [],
+        rowsAffected: null,
+        truncated: false,
+        elapsedMs: 1,
+      });
+    }
+    return origExec(conn, json);
+  };
+
+  const app = await open(stubs);
+  await app.press("Big Redis");
+  await app.press("db0 (4 键)");
+
+  await app.clear("键名匹配模式");
+  await app.type("键名匹配模式", "user:2");
+  await app.press("扫描");
+
+  expect(log.some((c) => c.startsWith('@INSPECT 0 "user:2"'))).toBe(true);
+  expect(app.texts()).toContain("已加载 1 个键");
+  expect(app.texts()).toContain("user:2");
 });

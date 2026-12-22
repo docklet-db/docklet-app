@@ -60,6 +60,19 @@ export function quoteRedisArg(raw: string): string {
   return `${out}"`;
 }
 
+/** True when `pattern` contains Redis glob wildcards (`*`, `?`, `[`) rather than a literal key name. */
+export function isRedisGlobPattern(pattern: string): boolean {
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "*" || ch === "?" || ch === "[") return true;
+  }
+  return false;
+}
+
 /** Splits keys into fixed-size batches for non-blocking multi-key UNLINK / DEL calls. */
 export function chunkKeys(keys: readonly string[], batchSize = 200): string[][] {
   const size = Math.max(1, Math.trunc(batchSize));

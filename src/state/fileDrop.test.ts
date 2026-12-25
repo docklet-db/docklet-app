@@ -1,12 +1,33 @@
 import { expect, test } from "nsh/test";
-import { decodeFileUri } from "./fileDrop";
+import { applyStartupFileItems, decodeFileUri } from "./fileDrop";
 import { formatUnixTimestampHint } from "../components/RowInspector";
+import { activeTab, activeTabId, newQueryTab, tabs, tabSql } from "./store";
 
 test("decodeFileUri normalizes macOS, Linux, and Windows file URIs", () => {
   expect(decodeFileUri("file:///Users/keigo/Desktop/my%20query.sql")).toBe("/Users/keigo/Desktop/my query.sql");
   expect(decodeFileUri("file://localhost/tmp/app.sqlite")).toBe("/tmp/app.sqlite");
   expect(decodeFileUri("file:///C:/Users/Alice/data.db")).toBe("C:/Users/Alice/data.db");
   expect(decodeFileUri("/plain/path.sql")).toBe("/plain/path.sql");
+});
+
+test("applyStartupFileItems opens double-clicked .sql files into a clean query tab", async () => {
+  const before = tabs();
+  try {
+    newQueryTab("", "查询 1", null);
+    const fresh = tabs().at(-1)!;
+    tabs.set([fresh]);
+    activeTabId.set(fresh.id);
+
+    await applyStartupFileItems([
+      { kind: "sql", path: "C:\\Users\\Alice\\Desktop\\report.sql", name: "report.sql", text: "SELECT * FROM orders;" },
+    ]);
+    expect(activeTab()?.title).toBe("report.sql");
+    expect(activeTab()?.file?.path).toBe("C:\\Users\\Alice\\Desktop\\report.sql");
+    expect(tabSql(activeTab()!.id)).toBe("SELECT * FROM orders;");
+  } finally {
+    tabs.set(before);
+    activeTabId.set(before[0]?.id ?? null);
+  }
 });
 
 test("formatUnixTimestampHint parses 10-digit seconds and 13-digit ms without false positives", () => {

@@ -4,7 +4,7 @@
 // - `.csv` / `.xlsx` / `.xls` -> opens the Import wizard for the active table tab
 import { connect } from "./commands";
 import { errorText } from "./live";
-import { native } from "./native";
+import { files, native, type StartupFileItem } from "./native";
 import {
   activeTab,
   activeTabId,
@@ -122,4 +122,51 @@ export async function handleDroppedFiles(event: DroppedFileEvent): Promise<void>
 
     status.set(`不支持拖入「${name || "此文件"}」：支持 .sql、.sqlite / .db、.csv / .xlsx`);
   }
+}
+
+/** Opens `.sql` scripts or `.sqlite`/`.db` files passed via OS file association on launch. */
+export async function applyStartupFileItems(items: readonly StartupFileItem[]): Promise<void> {
+  for (const item of items) {
+    if (item.kind === "sql") {
+      const text = item.text ?? "";
+      const already = tabs().find((t) => t.file?.path === item.path);
+      if (already) {
+        activeTabId.set(already.id);
+        if (!fileChanged(already)) updateTab(already.id, { sql: text, savedSql: text });
+        continue;
+      }
+      const current = activeTab();
+      if (current?.kind === "query" && !current.file && !current.sql.trim()) {
+        updateTab(current.id, { sql: text, title: item.name, file: { path: item.path, name: item.name }, savedSql: text });
+      } else {
+        newQueryTab(text, item.name);
+        updateTab(activeTabId()!, { file: { path: item.path, name: item.name }, savedSql: text });
+      }
+      status.set(`已打开「${item.name}」`);
+    } else if (item.kind === "sqlite") {
+      let hasSqlite = false;
+      try {
+        hasSqlite = native.health().drivers.includes("sqlite");
+      } catch {
+        hasSqlite = false;
+      }
+      if (!hasSqlite) {
+        status.set("本机尚未安装 SQLite 驱动，请先前往「设置 → 驱动」安装后再打开数据库文件");
+        continue;
+      }
+      const existing = connections().find((c) => c.config.kind === "sqlite" && c.config.path === item.path);
+      const id = existing
+        ? existing.id
+        : await saveConnection({
+            name: item.name,
+            config: { kind: "sqlite", path: item.path, readOnly: false },
+          });
+      await connect(id);
+    }
+  }
+}
+
+export async function openStartupFiles(): Promise<void> {
+  const items = await files.takeStartupFiles().catch(() => []);
+  if (items.length > 0) await applyStartupFileItems(items);
 }

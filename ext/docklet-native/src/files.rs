@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use docklet_driver_api::DatabaseError;
@@ -30,6 +30,90 @@ pub fn read_text(path: &Path) -> Result<String, DatabaseError> {
 
 pub fn write_text(path: &Path, text: &str) -> Result<(), DatabaseError> {
     std::fs::write(path, text).map_err(|e| failed("无法写入文件", e))
+}
+
+const MAX_STARTUP_SQL_BYTES: u64 = 10 * 1024 * 1024;
+static STARTUP_FILES_TAKEN: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupFileItem {
+    pub kind: String,
+    pub path: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Parses CLI file arguments (e.g. double-clicked `.sql`, `.sqlite`, `.db` files on Windows/macOS).
+pub fn parse_startup_file_args<I, S>(args: I) -> Vec<StartupFileItem>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in args {
+        let arg = raw.as_ref().trim();
+        if arg.is_empty() || arg.starts_with('-') {
+            continue;
+        }
+        let path = PathBuf::from(arg);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let clean_str = crate::updater::strip_windows_verbatim_str(&canonical.to_string_lossy());
+        if !seen.insert(clean_str.clone()) {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("query.sql")
+            .to_string();
+        match ext.as_str() {
+            "sql" if meta.len() <= MAX_STARTUP_SQL_BYTES => {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    let decoded = String::from_utf8(bytes)
+                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                    let text = decoded.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(decoded);
+                    out.push(StartupFileItem {
+                        kind: "sql".into(),
+                        path: clean_str,
+                        name,
+                        text: Some(text),
+                    });
+                }
+            }
+            "sqlite" | "sqlite3" | "db" | "s3db" => {
+                out.push(StartupFileItem {
+                    kind: "sqlite".into(),
+                    path: clean_str,
+                    name,
+                    text: None,
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Consumes process CLI file arguments at most once per app launch.
+pub fn take_startup_files() -> Vec<StartupFileItem> {
+    if STARTUP_FILES_TAKEN.swap(true, Ordering::SeqCst) {
+        return Vec::new();
+    }
+    parse_startup_file_args(std::env::args().skip(1))
 }
 
 /// Writes one RFC 4180 CSV field directly into `out` with zero heap allocations.
@@ -470,5 +554,39 @@ mod tests {
         assert!(!q.ends_with('\''));
         assert!(q.chars().count() <= 31);
         assert_eq!(sheet_name(&"x".repeat(40), &mut taken).chars().count(), 31);
+    }
+
+    #[test]
+    fn parse_startup_file_args_loads_sql_and_sqlite_paths_and_ignores_flags() {
+        let dir = std::env::temp_dir().join(format!("docklet-startup-args-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let sql_path = dir.join("init.sql");
+        let db_path = dir.join("local.sqlite");
+        let other_path = dir.join("notes.txt");
+        std::fs::write(&sql_path, "\u{feff}SELECT * FROM users;\n").unwrap();
+        std::fs::write(&db_path, b"SQLite format 3\0").unwrap();
+        std::fs::write(&other_path, "ignore").unwrap();
+
+        let items = parse_startup_file_args([
+            "-psn_0_12345".to_string(),
+            "--verbose".to_string(),
+            sql_path.to_string_lossy().into_owned(),
+            sql_path.to_string_lossy().into_owned(), // duplicate ignored
+            db_path.to_string_lossy().into_owned(),
+            other_path.to_string_lossy().into_owned(),
+            dir.join("missing.sql").to_string_lossy().into_owned(),
+        ]);
+
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].kind, "sql");
+        assert_eq!(items[0].name, "init.sql");
+        assert_eq!(items[0].text.as_deref(), Some("SELECT * FROM users;\n"));
+        assert_eq!(items[1].kind, "sqlite");
+        assert_eq!(items[1].name, "local.sqlite");
+        assert!(items[1].text.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

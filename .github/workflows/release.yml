@@ -147,17 +147,14 @@ jobs:
             # Zip preserves macOS bundle structure and ad-hoc signature.
             ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "packages/Docklet-${VERSION}-macos-${{ matrix.arch }}.zip"
 
-            # DMG with Applications symlink for drag-and-drop install.
-            DMG_STAGE="dist/dmg-${{ matrix.arch }}"
-            mkdir -p "$DMG_STAGE"
-            cp -R "$APP_PATH" "$DMG_STAGE/"
-            ln -s /Applications "$DMG_STAGE/Applications"
-            hdiutil create \
-              -volname "Docklet ${VERSION}" \
-              -srcfolder "$DMG_STAGE" \
-              -ov \
-              -format UDZO \
-              "packages/Docklet-${VERSION}-macos-${{ matrix.arch }}.dmg"
+            # Pretty DMG with Retina light-minimalist background, custom volume icon,
+            # and pre-configured Finder .DS_Store (headless, zero AppleScript/Finder GUI).
+            python3 -m venv "$RUNNER_TEMP/dmg-venv"
+            "$RUNNER_TEMP/dmg-venv/bin/pip" install --quiet --disable-pip-version-check dmgbuild
+            "$RUNNER_TEMP/dmg-venv/bin/python" scripts/build_macos_dmg.py \
+              --app "$APP_PATH" \
+              --version "$VERSION" \
+              --out "packages/Docklet-${VERSION}-macos-${{ matrix.arch }}.dmg"
 
             ls -lh packages/
           fi
@@ -231,17 +228,27 @@ jobs:
 
           if ($env:GITHUB_REF -like 'refs/tags/v*' -or $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
             $targetExe = "packages\Docklet-$version-windows-x64-setup.exe"
-            $existingExe = Get-ChildItem -Path $outDir -Filter '*-setup.exe' | Select-Object -First 1
-            if (-not $existingExe) {
-              $existingExe = Get-ChildItem -Path $outDir -Filter '*.exe' | Select-Object -First 1
-            }
-            if ($existingExe) {
-              Copy-Item $existingExe.FullName $targetExe
-            } else {
-              Write-Error "Windows setup .exe installer not found under $outDir"
+            $exeItem = Get-ChildItem -Path $outDir -Recurse -File -Filter 'Docklet.exe' | Select-Object -First 1
+            if (-not $exeItem) {
+              Write-Error "Unpackaged Docklet.exe not found under $outDir"
               Get-ChildItem -Path $outDir -Recurse | Format-Table FullName, Length
               exit 1
             }
+            $appDir = $exeItem.Directory.FullName
+            $nshIss = Get-ChildItem -Path $outDir -Recurse -File -Filter '*.iss' | Select-Object -First 1
+            if ($nshIss) {
+              python scripts\build_windows_installer.py `
+                --app-dir $appDir `
+                --version $version `
+                --out $targetExe `
+                --nsh-iss $nshIss.FullName
+            } else {
+              python scripts\build_windows_installer.py `
+                --app-dir $appDir `
+                --version $version `
+                --out $targetExe
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             $targetZip = "packages\Docklet-$version-windows-x64.zip"
             $existingZip = Get-ChildItem -Path $outDir -Filter '*.zip' | Select-Object -First 1

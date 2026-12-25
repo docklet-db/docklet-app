@@ -680,6 +680,10 @@ impl Files {
         })
         .await
     }
+
+    pub async fn take_startup_files() -> Result<String, String> {
+        off_thread(|| reply(Ok::<_, DatabaseError>(files::take_startup_files()))).await
+    }
 }
 
 fn decode_base64(input: &str) -> Result<Vec<u8>, String> {

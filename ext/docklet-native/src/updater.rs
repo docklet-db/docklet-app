@@ -670,6 +670,8 @@ if (-not $exited) { exit 1 }
 Start-Sleep -Milliseconds 300
 if ($env:DOCKLET_UPDATE_KIND -eq 'msi') {
   Start-Process -FilePath 'msiexec.exe' -ArgumentList "/i `"$env:DOCKLET_UPDATE_INSTALLER`""
+} elseif ($env:DOCKLET_UPDATE_INSTALLER -match '-setup\.exe$') {
+  Start-Process -FilePath $env:DOCKLET_UPDATE_INSTALLER -ArgumentList '/SILENT /CLOSEAPPLICATIONS /NORESTART /AUTOLAUNCH'
 } else {
   Start-Process -FilePath $env:DOCKLET_UPDATE_INSTALLER
 }

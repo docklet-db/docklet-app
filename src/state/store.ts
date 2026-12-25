@@ -3,6 +3,7 @@
 import { computed, signal } from "nsh";
 import type { SqlParamsPromptState } from "../components/SqlParamsDialog";
 import type { ConnectionEnvironment, ObjectNode, PinnedQueryResult, PinnedTable, QueryRun, SavedConnection } from "../types/app";
+import { openStartupFiles } from "./fileDrop";
 import { restoreWorkspace, scheduleWorkspaceSave } from "./session";
 import type { ColumnInfo, DatabaseKind, QueryResult } from "../types/database";
 import { modifiedParts, qualifyTable, storedName, type StructureChange } from "../sql/ddl";
@@ -571,6 +572,7 @@ export async function loadSavedConnections() {
       }
     }
     await restoreWorkspace();
+    await openStartupFiles();
   } catch (error) {
     status.set(`读取已保存的连接失败：${errorText(error)}`);
   }

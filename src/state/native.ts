@@ -189,6 +189,13 @@ interface SavedFile {
 
 export type ExportCell = string | number | null;
 
+export interface StartupFileItem {
+  kind: "sql" | "sqlite";
+  path: string;
+  name: string;
+  text?: string;
+}
+
 export const files = {
   openSql: () => call<(SavedFile & { text: string }) | null>(Files.openSql()),
   saveSql: (path: string, name: string, text: string) => call<SavedFile | null>(Files.saveSql(path, name, text)),
@@ -210,6 +217,10 @@ export const files = {
   saveText: (name: string, filterLabel: string, ext: string, text: string) => call<SavedFile | null>(Files.saveText(name, filterLabel, ext, text)),
   saveBinaryBase64: (name: string, filterLabel: string, ext: string, base64Data: string) =>
     call<SavedFile | null>(Files.saveBinaryBase64(name, filterLabel, ext, base64Data)),
+  takeStartupFiles: () =>
+    typeof Files?.takeStartupFiles === "function"
+      ? call<StartupFileItem[]>(Files.takeStartupFiles())
+      : Promise.resolve([]),
 };
 
 export interface AppUpdateCheck {

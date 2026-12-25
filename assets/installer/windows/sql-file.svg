@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="sheet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F1F5FA"/>
+    </linearGradient>
+    <linearGradient id="sqlPill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1A8CFF"/>
+      <stop offset="100%" stop-color="#0052CC"/>
+    </linearGradient>
+  </defs>
+  <!-- Document sheet -->
+  <path d="M 48,20 H 158 L 208,70 V 220 C 208,231 199,240 188,240 H 48 C 37,240 28,231 28,220 V 40 C 28,29 37,20 48,20 Z" fill="url(#sheet)" stroke="#CBD5E1" stroke-width="6"/>
+  <path d="M 158,20 V 54 C 158,63 165,70 174,70 H 208 Z" fill="#E2E8F0"/>
+  <!-- Code lines -->
+  <rect x="58" y="96" width="84" height="10" rx="5" fill="#94A3B8" fill-opacity="0.55"/>
+  <rect x="58" y="118" width="118" height="10" rx="5" fill="#94A3B8" fill-opacity="0.40"/>
+  <rect x="58" y="140" width="96" height="10" rx="5" fill="#94A3B8" fill-opacity="0.40"/>
+  <!-- SQL badge -->
+  <rect x="52" y="168" width="132" height="46" rx="12" fill="url(#sqlPill)"/>
+  <text x="118" y="199" text-anchor="middle" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', sans-serif" font-size="26" font-weight="700" fill="#FFFFFF" letter-spacing="1.5">SQL</text>
+</svg>

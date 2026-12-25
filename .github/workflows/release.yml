@@ -38,46 +38,6 @@ env:
   CARGO_PROFILE_RUNNER_LTO: thin
 
 jobs:
-  test:
-    name: Check & Test (macOS)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo & NSH target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            ext/docklet-native/target
-            target
-          key: cargo-test-macos-${{ env.NSH_VERSION }}-unwind-${{ hashFiles('ext/docklet-native/Cargo.lock') }}
-          restore-keys: |
-            cargo-test-macos-${{ env.NSH_VERSION }}-unwind-
-            cargo-test-macos-${{ env.NSH_VERSION }}-
-            cargo-test-macos-
-
-      - name: Install NSH
-        run: |
-          NSH_VERSION="${NSH_VERSION}" curl -fsSL https://nsh.dev/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Check & Test
-        run: |
-          nsh -v check
-          nsh -v test
-
-      - name: Prune un-reusable build artifacts before cache save
-        if: always()
-        run: |
-          rm -rf target/*/incremental target/*/*/incremental ext/docklet-native/target/*/incremental
-          rm -rf target/debug/nsh-app-docklet-native-* target/describe/nsh-app-docklet-native-*
-          find target ext/docklet-native/target -name "*.dSYM" -exec rm -rf {} + 2>/dev/null || true
-
   build-macos:
     name: macOS (${{ matrix.arch }})
     runs-on: macos-latest
@@ -118,6 +78,12 @@ jobs:
 
       - name: Verify NSH
         run: nsh --version
+
+      - name: Check & Test (arm64)
+        if: matrix.arch == 'arm64'
+        run: |
+          nsh -v check
+          nsh -v test
 
       - name: Package macOS app
         shell: bash
@@ -361,7 +327,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [test, build-macos, build-windows, build-linux]
+    needs: [build-macos, build-windows, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -537,18 +538,21 @@ def main() -> None:
         aumid=aumid,
     )
 
-    iss_path = Path(args.emit_iss_only) if args.emit_iss_only else out_exe.with_suffix(".iss")
-    iss_path.parent.mkdir(parents=True, exist_ok=True)
-    # CRITICAL: utf-8-sig writes the 3-byte UTF-8 BOM required by Inno Setup 6 for Unicode literals.
-    iss_path.write_text(iss_content, encoding="utf-8-sig", newline="\r\n")
-
     if args.emit_iss_only:
+        iss_path = Path(args.emit_iss_only)
+        iss_path.parent.mkdir(parents=True, exist_ok=True)
+        # CRITICAL: utf-8-sig writes the 3-byte UTF-8 BOM required by Inno Setup 6 for Unicode literals.
+        iss_path.write_text(iss_content, encoding="utf-8-sig", newline="\r\n")
         print(f"Wrote UTF-8-BOM Inno Setup script: {iss_path} ({iss_path.stat().st_size:,} bytes)")
         return
 
     iscc = find_iscc()
-    print(f"Compiling Windows installer with {iscc}...")
-    subprocess.run([iscc, str(iss_path)], check=True)
+    with tempfile.TemporaryDirectory(prefix="docklet-inno-") as tmp_dir:
+        iss_path = Path(tmp_dir) / f"{out_exe.stem}.iss"
+        # CRITICAL: utf-8-sig writes the 3-byte UTF-8 BOM required by Inno Setup 6 for Unicode literals.
+        iss_path.write_text(iss_content, encoding="utf-8-sig", newline="\r\n")
+        print(f"Compiling Windows installer with {iscc}...")
+        subprocess.run([iscc, str(iss_path)], check=True)
     if not out_exe.is_file():
         raise SystemExit(f"error: expected compiled installer at {out_exe}")
     print(f"Built Modern Windows Installer: {out_exe} ({out_exe.stat().st_size:,} bytes)")
